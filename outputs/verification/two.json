@@ -1,0 +1,364 @@
+{
+  "text": "Where are the dogs? I just saw them pass behind me, so maybe they're in the kitchen. Can I get a glass of water? Do you need it right now? No.",
+  "sentences": [
+    {
+      "text": "Where are the dogs?",
+      "tokens": [
+        {
+          "id": 6572,
+          "text": " Wh",
+          "start": 0.32,
+          "duration": 0.08,
+          "confidence": 0.9928553
+        },
+        {
+          "id": 501,
+          "text": "ere",
+          "start": 0.48,
+          "duration": 0.08,
+          "confidence": 0.99986035
+        },
+        {
+          "id": 1714,
+          "text": " are",
+          "start": 0.71999997,
+          "duration": 0.08,
+          "confidence": 0.99552345
+        },
+        {
+          "id": 506,
+          "text": " the",
+          "start": 0.96,
+          "duration": 0.08,
+          "confidence": 0.99974996
+        },
+        {
+          "id": 4522,
+          "text": " dog",
+          "start": 1.12,
+          "duration": 0.08,
+          "confidence": 0.9969992
+        },
+        {
+          "id": 7870,
+          "text": "s",
+          "start": 1.68,
+          "duration": 0.08,
+          "confidence": 0.99999565
+        },
+        {
+          "id": 7956,
+          "text": "?",
+          "start": 2.0,
+          "duration": 0.08,
+          "confidence": 0.91223544
+        }
+      ],
+      "confidence": 0.9848427
+    },
+    {
+      "text": "I just saw them pass behind me, so maybe they're in the kitchen.",
+      "tokens": [
+        {
+          "id": 380,
+          "text": " I",
+          "start": 2.32,
+          "duration": 0.08,
+          "confidence": 0.9941514
+        },
+        {
+          "id": 2846,
+          "text": " just",
+          "start": 2.72,
+          "duration": 0.08,
+          "confidence": 0.99995595
+        },
+        {
+          "id": 498,
+          "text": " sa",
+          "start": 2.8799999,
+          "duration": 0.08,
+          "confidence": 0.9999746
+        },
+        {
+          "id": 7898,
+          "text": "w",
+          "start": 3.04,
+          "duration": 0.08,
+          "confidence": 0.99999833
+        },
+        {
+          "id": 4421,
+          "text": " them",
+          "start": 3.1999998,
+          "duration": 0.08,
+          "confidence": 0.9993593
+        },
+        {
+          "id": 2771,
+          "text": " pass",
+          "start": 3.4399998,
+          "duration": 0.08,
+          "confidence": 0.99806803
+        },
+        {
+          "id": 3039,
+          "text": " beh",
+          "start": 3.9199998,
+          "duration": 0.08,
+          "confidence": 0.99969506
+        },
+        {
+          "id": 558,
+          "text": "ind",
+          "start": 4.08,
+          "duration": 0.08,
+          "confidence": 0.9999996
+        },
+        {
+          "id": 525,
+          "text": " me",
+          "start": 4.24,
+          "duration": 0.08,
+          "confidence": 0.99910414
+        },
+        {
+          "id": 7877,
+          "text": ",",
+          "start": 4.48,
+          "duration": 0.08,
+          "confidence": 0.92545664
+        },
+        {
+          "id": 547,
+          "text": " so",
+          "start": 4.56,
+          "duration": 0.08,
+          "confidence": 0.9999472
+        },
+        {
+          "id": 4546,
+          "text": " may",
+          "start": 4.7999997,
+          "duration": 0.08,
+          "confidence": 0.9999193
+        },
+        {
+          "id": 770,
+          "text": "be",
+          "start": 4.96,
+          "duration": 0.08,
+          "confidence": 0.99995315
+        },
+        {
+          "id": 2530,
+          "text": " they",
+          "start": 5.12,
+          "duration": 0.08,
+          "confidence": 0.998392
+        },
+        {
+          "id": 7931,
+          "text": "'",
+          "start": 5.2,
+          "duration": 0.08,
+          "confidence": 0.97205126
+        },
+        {
+          "id": 306,
+          "text": "re",
+          "start": 5.2799997,
+          "duration": 0.08,
+          "confidence": 0.99940616
+        },
+        {
+          "id": 334,
+          "text": " in",
+          "start": 5.3599997,
+          "duration": 0.08,
+          "confidence": 0.9998971
+        },
+        {
+          "id": 506,
+          "text": " the",
+          "start": 5.52,
+          "duration": 0.08,
+          "confidence": 0.9927932
+        },
+        {
+          "id": 4340,
+          "text": " kit",
+          "start": 5.6,
+          "duration": 0.08,
+          "confidence": 0.9991621
+        },
+        {
+          "id": 1199,
+          "text": "chen",
+          "start": 5.8399997,
+          "duration": 0.08,
+          "confidence": 0.9999814
+        },
+        {
+          "id": 7883,
+          "text": ".",
+          "start": 6.16,
+          "duration": 0.08,
+          "confidence": 0.9446697
+        }
+      ],
+      "confidence": 0.99132246
+    },
+    {
+      "text": "Can I get a glass of water?",
+      "tokens": [
+        {
+          "id": 6650,
+          "text": " Can",
+          "start": 7.7599998,
+          "duration": 0.08,
+          "confidence": 0.9980394
+        },
+        {
+          "id": 380,
+          "text": " I",
+          "start": 8.08,
+          "duration": 0.08,
+          "confidence": 0.99911547
+        },
+        {
+          "id": 3494,
+          "text": " get",
+          "start": 8.32,
+          "duration": 0.08,
+          "confidence": 0.99990463
+        },
+        {
+          "id": 279,
+          "text": " a",
+          "start": 8.48,
+          "duration": 0.08,
+          "confidence": 0.9993882
+        },
+        {
+          "id": 6456,
+          "text": " glas",
+          "start": 8.559999,
+          "duration": 0.08,
+          "confidence": 0.9998887
+        },
+        {
+          "id": 7870,
+          "text": "s",
+          "start": 8.72,
+          "duration": 0.08,
+          "confidence": 0.9999995
+        },
+        {
+          "id": 592,
+          "text": " of",
+          "start": 8.88,
+          "duration": 0.08,
+          "confidence": 0.99977225
+        },
+        {
+          "id": 328,
+          "text": " w",
+          "start": 9.12,
+          "duration": 0.08,
+          "confidence": 0.9999669
+        },
+        {
+          "id": 1802,
+          "text": "ater",
+          "start": 9.36,
+          "duration": 0.08,
+          "confidence": 1.0
+        },
+        {
+          "id": 7956,
+          "text": "?",
+          "start": 9.679999,
+          "duration": 0.08,
+          "confidence": 0.97541696
+        }
+      ],
+      "confidence": 0.9971224
+    },
+    {
+      "text": "Do you need it right now?",
+      "tokens": [
+        {
+          "id": 3616,
+          "text": " Do",
+          "start": 9.92,
+          "duration": 0.08,
+          "confidence": 0.9987861
+        },
+        {
+          "id": 1180,
+          "text": " you",
+          "start": 10.16,
+          "duration": 0.08,
+          "confidence": 0.999962
+        },
+        {
+          "id": 3410,
+          "text": " need",
+          "start": 10.32,
+          "duration": 0.08,
+          "confidence": 0.99999523
+        },
+        {
+          "id": 869,
+          "text": " it",
+          "start": 10.559999,
+          "duration": 0.08,
+          "confidence": 0.99970406
+        },
+        {
+          "id": 6332,
+          "text": " right",
+          "start": 10.8,
+          "duration": 0.08,
+          "confidence": 0.9997943
+        },
+        {
+          "id": 4165,
+          "text": " now",
+          "start": 11.2,
+          "duration": 0.08,
+          "confidence": 0.9999815
+        },
+        {
+          "id": 7956,
+          "text": "?",
+          "start": 11.679999,
+          "duration": 0.08,
+          "confidence": 0.98645604
+        }
+      ],
+      "confidence": 0.9978004
+    },
+    {
+      "text": "No.",
+      "tokens": [
+        {
+          "id": 1245,
+          "text": " No",
+          "start": 12.0,
+          "duration": 0.08,
+          "confidence": 0.95366454
+        },
+        {
+          "id": 7883,
+          "text": ".",
+          "start": 13.5199995,
+          "duration": 0.08,
+          "confidence": 0.9366658
+        }
+      ],
+      "confidence": 0.94512695
+    }
+  ]
+}

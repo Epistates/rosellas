@@ -1,0 +1,13 @@
+[package]
+name = "rosellas-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rosellas-core.workspace = true
+mlx-rs.workspace = true
+symphonia.workspace = true
+rubato.workspace = true
+rustfft.workspace = true
+smallvec.workspace = true

@@ -1,0 +1,20 @@
+1
+00:00:00,320 --> 00:00:02,080
+Where are the dogs?
+
+2
+00:00:02,320 --> 00:00:06,240
+I just saw them pass behind me, so maybe they're in the kitchen.
+
+3
+00:00:07,759 --> 00:00:09,759
+Can I get a glass of water?
+
+4
+00:00:09,920 --> 00:00:11,759
+Do you need it right now?
+
+5
+00:00:12,000 --> 00:00:13,599
+No.
+

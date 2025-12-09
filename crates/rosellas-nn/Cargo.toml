@@ -1,0 +1,10 @@
+[package]
+name = "rosellas-nn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rosellas-core.workspace = true
+mlx-rs.workspace = true
+smallvec.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "rosellas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "High-performance ASR for Apple Silicon, built on MLX"
+keywords = ["asr", "speech-recognition", "mlx", "apple-silicon", "transcription"]
+categories = ["multimedia::audio", "science"]
+
+[dependencies]
+rosellas-core.workspace = true
+rosellas-audio.workspace = true
+rosellas-nn.workspace = true
+rosellas-decode.workspace = true
+rosellas-align.workspace = true
+rosellas-stream.workspace = true
+mlx-rs.workspace = true
+serde.workspace = true
+serde_json.workspace = true

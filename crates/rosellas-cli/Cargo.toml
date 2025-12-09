@@ -1,0 +1,17 @@
+[package]
+name = "rosellas-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rosellas"
+path = "src/main.rs"
+
+[dependencies]
+rosellas.workspace = true
+rosellas-core.workspace = true
+rosellas-align.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+mlx-rs.workspace = true
