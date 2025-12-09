@@ -25,7 +25,7 @@ pub fn segment_sentences(tokens: Vec<AlignedToken>, config: &SentenceConfig) -> 
     let mut word_count = 0;
     let mut sentence_start: Option<f32> = None;
 
-    for (i, token) in tokens.into_iter().enumerate() {
+    for (_i, token) in tokens.into_iter().enumerate() {
         let is_word_start = token.text.starts_with(' ') || token.text.starts_with('▁');
 
         if sentence_start.is_none() {

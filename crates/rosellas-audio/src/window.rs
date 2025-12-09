@@ -1,4 +1,4 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowFunction {

@@ -73,6 +73,7 @@ impl StreamingResult {
 pub struct StreamingContext {
     config: StreamingConfig,
     layer_caches: Vec<LayerCache>,
+    #[allow(dead_code)]
     dtype: Dtype,
 
     // Accumulated state
@@ -106,7 +107,7 @@ impl StreamingContext {
     }
 
     /// Add new audio chunk and get updated transcription
-    pub fn add_chunk(&self, mel_chunk: &Array) -> Result<StreamingResult> {
+    pub fn add_chunk(&self, _mel_chunk: &Array) -> Result<StreamingResult> {
         // In full implementation:
         // 1. Run encoder with cached context
         // 2. Run decoder on new frames
@@ -132,7 +133,7 @@ impl StreamingContext {
 
     /// Reset streaming state
     pub fn reset(&self) {
-        for cache in &self.layer_caches {
+        for _cache in &self.layer_caches {
             // Note: Can't mutate through &self, would need RefCell or similar
         }
         self.finalized_tokens.lock().clear();

@@ -14,10 +14,12 @@ use rosellas_core::{PreprocessConfig, Result};
 /// - L1 magnitude (|real| + |imag|)
 /// - librosa-compatible mel filterbank with Slaney normalization
 pub struct MlxLogMelExtractor {
+    #[allow(dead_code)]
     sample_rate: u32,
     n_fft: usize,
     hop_length: usize,
     win_length: usize,
+    #[allow(dead_code)]
     n_mels: usize,
     preemph: Option<f32>,
     mag_power: f32,

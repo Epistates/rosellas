@@ -50,18 +50,18 @@ impl RotatingCache {
             self.kv_buffer = Some(Array::zeros::<f32>(&shape)?.as_dtype(self.dtype)?);
         }
 
-        let buffer = self.kv_buffer.as_mut().unwrap();
+        let _buffer = self.kv_buffer.as_mut().unwrap();
 
         // Write new entries to ring buffer
         for i in 0..seq_len {
-            let write_idx = (self.write_pos + i) % self.capacity;
+            let _write_idx = (self.write_pos + i) % self.capacity;
 
             // Get the i-th frame from new K and V
             let k_frame = new_k.index((.., i as i32..i as i32 + 1, .., ..));
             let v_frame = new_v.index((.., i as i32..i as i32 + 1, .., ..));
 
             // Stack K and V: [1, 1, 2, heads, dim]
-            let kv_frame = ops::stack_axis(&[k_frame, v_frame], 2)?;
+            let _kv_frame = ops::stack_axis(&[k_frame, v_frame], 2)?;
 
             // Write to buffer position
             // Note: In practice we'd use scatter or similar
@@ -111,6 +111,7 @@ impl RotatingCache {
 
 /// Cache state for a single encoder layer
 #[derive(Clone)]
+#[allow(dead_code)]
 pub struct LayerCache {
     pub kv_cache: RotatingCache,
     pub conv_cache: RotatingCache,
@@ -130,6 +131,7 @@ impl LayerCache {
         }
     }
 
+    #[allow(dead_code)]
     pub fn reset(&mut self) {
         self.kv_cache.reset();
         self.conv_cache.reset();

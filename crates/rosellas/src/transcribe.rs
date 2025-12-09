@@ -1,4 +1,4 @@
-use rosellas_align::{AlignedResult, Format, Formatter, SentenceConfig, get_formatter};
+use rosellas_align::{AlignedResult, Format, SentenceConfig, get_formatter};
 use rosellas_core::{ModelKind, Result};
 
 /// Options for transcription

@@ -29,6 +29,7 @@ pub fn compute_confidence(logits: &Array) -> Result<f32> {
 }
 
 /// Compute confidence for a specific token from logits
+#[allow(dead_code)]
 pub fn token_confidence(logits: &Array, token_id: i32) -> Result<f32> {
     // Use precise=true for more stable probability computation
     let probs = ops::softmax_axis(logits, -1, Some(true))?;

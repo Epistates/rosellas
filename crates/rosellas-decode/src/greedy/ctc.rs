@@ -1,17 +1,18 @@
 use mlx_rs::{builder::Builder, module::Module, nn, ops, ops::indexing::IndexOp, Array, Dtype};
-use rosellas_core::{DecoderConfig, Result, WeightMap};
+use rosellas_core::{Result, WeightMap};
 
 use crate::{compute_confidence, DecodedToken, DecodingResult, BLANK_ID};
 
 /// CTC decoder with greedy decoding
 pub struct CtcDecoder {
     decoder: nn::Conv1d,
+    #[allow(dead_code)]
     vocab_size: i32,
     blank_id: i32,
 }
 
 impl CtcDecoder {
-    pub fn new(encoder_dim: i32, vocab_size: i32, dtype: Dtype) -> Result<Self> {
+    pub fn new(encoder_dim: i32, vocab_size: i32, _dtype: Dtype) -> Result<Self> {
         // CTC uses a simple 1x1 conv (or linear) to project to vocabulary
         let decoder = nn::Conv1dBuilder::new(encoder_dim, vocab_size + 1, 1)
             .bias(true)
@@ -61,7 +62,7 @@ impl CtcDecoder {
         Ok(DecodingResult::new(tokens, seq_len))
     }
 
-    pub fn load_weights(&mut self, weights: &WeightMap, prefix: &str) -> Result<()> {
+    pub fn load_weights(&mut self, _weights: &WeightMap, _prefix: &str) -> Result<()> {
         // Weight loading...
         Ok(())
     }

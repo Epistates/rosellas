@@ -1,4 +1,4 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops, ops::indexing::IndexOp, Array, Dtype};
+use mlx_rs::{builder::Builder, module::Module, nn, ops, Array};
 use rosellas_core::{Result, WeightHelper, WeightMap};
 
 pub struct MultiHeadAttention {

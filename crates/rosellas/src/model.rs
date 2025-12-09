@@ -18,7 +18,9 @@ pub struct Parakeet {
     config: ModelConfig,
     encoder: ConformerEncoder,
     decoder: DecoderVariant,
+    #[allow(dead_code)]
     weights: WeightMap,
+    #[allow(dead_code)]
     dtype: Dtype,
     model_id: String,
 }
@@ -137,6 +139,7 @@ impl Parakeet {
 // =============================================================================
 
 /// Wrapper to implement Encoder trait for ConformerEncoder
+#[allow(dead_code)]
 struct EncoderWrapper<'a>(&'a mut ConformerEncoder);
 
 impl Encoder for EncoderWrapper<'_> {
@@ -146,6 +149,7 @@ impl Encoder for EncoderWrapper<'_> {
 }
 
 /// Wrapper to implement Decoder trait for DecoderVariant
+#[allow(dead_code)]
 struct DecoderWrapper<'a>(&'a mut DecoderVariant);
 
 impl Decoder for DecoderWrapper<'_> {

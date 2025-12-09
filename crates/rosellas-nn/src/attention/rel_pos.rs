@@ -1,5 +1,5 @@
 use mlx_rs::{builder::Builder, module::Module, nn, ops, ops::indexing::take_axis, Array, Dtype};
-use rosellas_core::{Error, Result, WeightHelper, WeightMap};
+use rosellas_core::{Result, WeightHelper, WeightMap};
 
 use super::RelativePositionalEncoding;
 

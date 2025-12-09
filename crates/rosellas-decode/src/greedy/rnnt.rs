@@ -7,6 +7,7 @@ use crate::{compute_confidence, DecodedToken, DecodingResult, JointNetwork, Pred
 pub struct RnntDecoder {
     prediction: PredictionNetwork,
     joint: JointNetwork,
+    #[allow(dead_code)]
     vocab_size: i32,
     blank_id: i32,
     max_symbols_per_step: i32,

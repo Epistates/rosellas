@@ -5,6 +5,7 @@ use rosellas_core::{Result, WeightHelper, WeightMap};
 /// Operates in NLC format (batch, length, channels)
 pub struct DepthwiseConv1d {
     channels: i32,
+    #[allow(dead_code)]
     kernel_size: i32,
     padding: i32,
     // Weight shape: [out_channels, kernel_size, in_channels/groups] = [channels, kernel, 1] for depthwise

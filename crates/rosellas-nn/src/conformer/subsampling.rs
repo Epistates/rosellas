@@ -9,7 +9,9 @@ pub struct Subsampling {
     kernel_size: i32,
     stride: i32,
     padding: i32,
+    #[allow(dead_code)]
     conv_channels: i32,
+    #[allow(dead_code)]
     final_freq_dim: i32,
     #[allow(dead_code)]
     dtype: Dtype,

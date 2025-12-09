@@ -1,5 +1,5 @@
 use mlx_rs::{builder::Builder, module::Module, nn, ops, Array, Dtype};
-use rosellas_core::{Result, WeightHelper, WeightMap};
+use rosellas_core::{Result, WeightMap};
 
 use super::DepthwiseConv1d;
 
@@ -9,8 +9,11 @@ use super::DepthwiseConv1d;
 ///
 /// All convolutions operate in NLC format (batch, length, channels)
 pub struct ConvModule {
+    #[allow(dead_code)]
     d_model: i32,
+    #[allow(dead_code)]
     kernel_size: i32,
+    #[allow(dead_code)]
     padding: i32,
 
     // Layers

@@ -77,11 +77,13 @@ impl ConformerEncoder {
 }
 
 /// Encoder output with optional caching for streaming
+#[allow(dead_code)]
 pub struct EncoderOutput {
     pub features: Array,
     pub lengths: Array,
 }
 
+#[allow(dead_code)]
 impl EncoderOutput {
     pub fn new(features: Array, lengths: Array) -> Self {
         Self { features, lengths }

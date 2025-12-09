@@ -10,6 +10,7 @@ use super::FeedForward;
 /// Structure: norm1->FF1(0.5) + norm_attn->Self-Attention + norm_conv->Conv + norm2->FF2(0.5) + norm_out
 /// Matches NeMo/parakeet-mlx implementation
 pub struct ConformerBlock {
+    #[allow(dead_code)]
     d_model: i32,
 
     // LayerNorms (applied BEFORE each module)
