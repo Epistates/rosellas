@@ -7,7 +7,7 @@ mod token;
 pub use confidence::compute_confidence;
 pub use greedy::{CtcDecoder, RnntDecoder, TdtDecoder};
 pub use joint::JointNetwork;
-pub use prediction::PredictionNetwork;
+pub use prediction::{CacheStats, LstmState, LstmStreamCache, PredictionNetwork};
 pub use token::{DecodedToken, DecodingResult};
 
 use mlx_rs::Array;

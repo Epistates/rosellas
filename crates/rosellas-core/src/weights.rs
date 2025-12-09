@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use mlx_rs::Array;
+use mlx_rs::{Array, Dtype};
 
 use crate::{Error, Result};
 
@@ -9,6 +9,19 @@ pub type WeightMap = HashMap<String, Array>;
 
 pub fn load_safetensors(path: impl AsRef<Path>) -> Result<WeightMap> {
     let tensors = Array::load_safetensors(path.as_ref())?;
+    Ok(tensors)
+}
+
+pub fn load_safetensors_with_dtype(path: impl AsRef<Path>, dtype: Dtype) -> Result<WeightMap> {
+    let mut tensors = Array::load_safetensors(path.as_ref())?;
+
+    // Cast all weights to the requested dtype if different
+    for (_name, array) in tensors.iter_mut() {
+        if array.dtype() != dtype {
+            *array = array.as_dtype(dtype)?;
+        }
+    }
+
     Ok(tensors)
 }
 

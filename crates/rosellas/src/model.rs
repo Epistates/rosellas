@@ -1,14 +1,16 @@
 use std::path::PathBuf;
+use std::time::Instant;
 
-use mlx_rs::Dtype;
+use mlx_rs::{Array, Dtype};
 use rosellas_align::{segment_sentences, to_aligned_tokens, AlignedResult};
 use rosellas_audio::audio_to_features;
 use rosellas_core::{
-    fetch_model, load_safetensors, ModelConfig, ModelKind, Result, WeightMap,
+    fetch_model, load_safetensors_with_dtype, ModelConfig, ModelKind, Result, WeightMap,
 };
 use rosellas_decode::{CtcDecoder, DecodingResult, RnntDecoder, TdtDecoder};
 use rosellas_nn::ConformerEncoder;
 
+use crate::inference::{Decoder, Encoder, PipelineMetrics};
 use crate::{TranscribeOptions, Transcription};
 
 /// Main Parakeet model
@@ -48,68 +50,73 @@ impl Parakeet {
         &self.config.joint.vocabulary
     }
 
-    /// Transcribe audio file
+    /// Transcribe audio file.
+    ///
+    /// This is the simple API that hides pipeline details.
+    /// For performance metrics, use `transcribe_with_metrics`.
     pub fn transcribe(
         &mut self,
         audio_path: impl AsRef<std::path::Path>,
         options: TranscribeOptions,
     ) -> Result<Transcription> {
+        let (transcription, _metrics) = self.transcribe_with_metrics(audio_path, options)?;
+        Ok(transcription)
+    }
+
+    /// Transcribe audio file with performance metrics.
+    ///
+    /// Returns both the transcription result and detailed timing metrics
+    /// for each phase of the inference pipeline.
+    pub fn transcribe_with_metrics(
+        &mut self,
+        audio_path: impl AsRef<std::path::Path>,
+        options: TranscribeOptions,
+    ) -> Result<(Transcription, PipelineMetrics)> {
         let audio_path = audio_path.as_ref();
+        let pipeline_start = Instant::now();
+        let mut metrics = PipelineMetrics::new();
 
-        // Extract mel spectrogram
-        let mel = audio_to_features(audio_path, &self.config.preprocessor, self.dtype)?;
-        eprintln!("DEBUG: mel shape = {:?}", mel.shape());
+        // Phase 1: Prepare - Extract mel spectrogram
+        // Always use float32 for mel extraction to match Python parakeet-mlx
+        // The encoder will handle dtype conversion internally
+        let prepare_start = Instant::now();
+        let mel = audio_to_features(audio_path, &self.config.preprocessor, Dtype::Float32)?;
+        metrics.prepare_duration = Some(prepare_start.elapsed());
 
-        // DEBUG: Dump last frame
-        {
-            let mel_slice = mel.as_slice::<f32>();
-            let shape = mel.shape(); // [1, time, freq]
-            let time_dim = shape[1] as usize;
-            let freq_dim = shape[2] as usize;
-            let last_frame_start = (time_dim - 1) * freq_dim;
-            if last_frame_start + freq_dim <= mel_slice.len() {
-                let last_frame = &mel_slice[last_frame_start..last_frame_start + freq_dim];
-                eprintln!("DEBUG: Rust Last Frame ({}): {:?}", time_dim-1, last_frame);
-            }
-        }
-
-        // Run encoder
+        // Phase 2a: Encode - Run encoder forward pass
+        let encode_start = Instant::now();
         let (encoder_out, _lengths) = self.encoder.forward(&mel, None)?;
-        eprintln!("DEBUG: encoder_out shape = {:?}", encoder_out.shape());
+        metrics.encode_duration = Some(encode_start.elapsed());
+        metrics.num_frames = Some(encoder_out.dim(-2) as usize);
 
-        // Debug encoder output values at multiple frames
-        let enc_shape = encoder_out.shape();
-        let hidden = enc_shape[2] as usize;
-        let enc_vec: Vec<f32> = encoder_out.as_slice().to_vec();
-        for frame in [0, 20, 50, 100] {
-            if frame < enc_shape[1] as usize {
-                let start = frame * hidden;
-                eprintln!("DEBUG: Frame {} first 5: {:?}", frame, &enc_vec[start..start+5]);
-            }
-        }
+        // Phase 2b: Decode - Run decoder to generate tokens
+        let decode_start = Instant::now();
+        let decoded = self.run_decoder(&encoder_out)?;
+        metrics.decode_duration = Some(decode_start.elapsed());
+        metrics.num_tokens = Some(decoded.tokens.len());
 
-        // Run decoder
-        let decoded = self.decode(&encoder_out)?;
-        eprintln!("DEBUG: decoded {} tokens", decoded.tokens.len());
-
-        // Convert to aligned tokens
+        // Phase 3: Output - Align tokens and segment into sentences
+        let output_start = Instant::now();
         let frame_duration = self.frame_duration();
         let tokens = to_aligned_tokens(&decoded.tokens, self.vocabulary(), frame_duration);
-
-        // Segment into sentences
         let sentence_config = options.sentence_config.unwrap_or_default();
         let sentences = segment_sentences(tokens, &sentence_config);
-
         let result = AlignedResult::new(sentences, None);
+        metrics.output_duration = Some(output_start.elapsed());
 
-        Ok(Transcription {
+        metrics.total_duration = Some(pipeline_start.elapsed());
+
+        let transcription = Transcription {
             result,
             model_id: self.model_id.clone(),
             kind: self.kind(),
-        })
+        };
+
+        Ok((transcription, metrics))
     }
 
-    fn decode(&mut self, encoder_out: &mlx_rs::Array) -> Result<DecodingResult> {
+    /// Run the decoder on encoder output.
+    fn run_decoder(&mut self, encoder_out: &Array) -> Result<DecodingResult> {
         match &mut self.decoder {
             DecoderVariant::Tdt(dec) => dec.decode(encoder_out),
             DecoderVariant::Rnnt(dec) => dec.decode(encoder_out),
@@ -117,10 +124,37 @@ impl Parakeet {
         }
     }
 
-    fn frame_duration(&self) -> f32 {
+    /// Calculate frame duration in seconds.
+    pub fn frame_duration(&self) -> f32 {
         let hop = self.config.preprocessor.hop_samples();
         let subsample = self.config.encoder.subsampling_factor;
         (hop as f32 * subsample as f32) / self.config.preprocessor.sample_rate as f32
+    }
+}
+
+// =============================================================================
+// Trait Implementations for Pipeline Integration
+// =============================================================================
+
+/// Wrapper to implement Encoder trait for ConformerEncoder
+struct EncoderWrapper<'a>(&'a mut ConformerEncoder);
+
+impl Encoder for EncoderWrapper<'_> {
+    fn forward(&mut self, features: &Array) -> Result<(Array, Array)> {
+        self.0.forward(features, None)
+    }
+}
+
+/// Wrapper to implement Decoder trait for DecoderVariant
+struct DecoderWrapper<'a>(&'a mut DecoderVariant);
+
+impl Decoder for DecoderWrapper<'_> {
+    fn decode(&mut self, encoder_out: &Array) -> Result<DecodingResult> {
+        match self.0 {
+            DecoderVariant::Tdt(dec) => dec.decode(encoder_out),
+            DecoderVariant::Rnnt(dec) => dec.decode(encoder_out),
+            DecoderVariant::Ctc(dec) => dec.decode(encoder_out),
+        }
     }
 }
 
@@ -165,8 +199,8 @@ impl ParakeetBuilder {
         // Load config
         let config = ModelConfig::load(&config_path)?;
 
-        // Load weights
-        let weights = load_safetensors(&weights_path)?;
+        // Load weights and cast to requested dtype
+        let weights = load_safetensors_with_dtype(&weights_path, self.dtype)?;
 
         // Build encoder
         let mut encoder = ConformerEncoder::new(config.encoder.clone(), self.dtype)?;

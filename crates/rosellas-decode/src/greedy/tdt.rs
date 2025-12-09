@@ -1,7 +1,10 @@
 use mlx_rs::{ops, ops::indexing::IndexOp, Array, Dtype};
 use rosellas_core::{DecoderConfig, JointConfig, ModelDefaults, Result, WeightMap};
 
-use crate::{compute_confidence, DecodedToken, DecodingResult, JointNetwork, PredictionNetwork};
+use crate::{
+    compute_confidence, DecodedToken, DecodingResult, JointNetwork, LstmStreamCache,
+    PredictionNetwork,
+};
 
 /// TDT (Token-and-Duration Transducer) decoder with greedy decoding
 /// Key difference from RNN-T: outputs duration predictions alongside tokens
@@ -80,20 +83,9 @@ impl TdtDecoder {
 
             let duration = self.durations.get(duration_idx as usize).copied().unwrap_or(1);
 
-            // DEBUG
-            if frame > 160 {
-               // Get top 3
-               let logits_slice = token_logits.as_slice::<f32>();
-               let mut logits_vec: Vec<(usize, f32)> = logits_slice.iter().enumerate().map(|(i, &x)| (i, x)).collect();
-               logits_vec.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-               println!("Frame {}: Top 3: {:?} (Blank: {})", frame, &logits_vec[..3], self.blank_id);
-            }
-
             if pred_token != self.blank_id {
-                // Emit token
-                println!("  EMIT: {} at frame {}", pred_token, frame);
                 let confidence = compute_confidence(&token_logits)?;
-                tokens.push(DecodedToken::new(pred_token, frame, confidence));
+                tokens.push(DecodedToken::with_duration(pred_token, frame, confidence, duration));
                 last_token = Some(pred_token);
                 state = Some(new_state);
             }
@@ -114,6 +106,83 @@ impl TdtDecoder {
         }
 
         Ok(DecodingResult::new(tokens, seq_len))
+    }
+
+    /// Decode with streaming cache for better memory efficiency.
+    ///
+    /// This variant uses `LstmStreamCache` to manage LSTM states, which provides:
+    /// - Geometric growth for memory efficiency
+    /// - Reusable cache across multiple transcriptions
+    /// - Better memory locality for long sequences
+    ///
+    /// # Arguments
+    /// * `encoder_output` - Encoder output tensor [1, seq_len, d_model]
+    /// * `cache` - Reusable LSTM state cache (will be reset automatically)
+    pub fn decode_streaming(
+        &mut self,
+        encoder_output: &Array,
+        cache: &mut LstmStreamCache,
+    ) -> Result<DecodingResult> {
+        // Reset cache for new transcription
+        cache.reset();
+
+        let seq_len = encoder_output.shape()[1];
+        let mut tokens = Vec::new();
+        let mut last_token: Option<i32> = None;
+
+        let mut frame = 0;
+        let mut symbols_at_frame = 0;
+
+        while frame < seq_len {
+            let enc_frame = encoder_output.index((.., frame..frame + 1, ..));
+
+            // Use streaming forward with cache
+            let pred_out = self.prediction.forward_streaming(last_token, cache)?;
+
+            let logits = self.joint.forward(&enc_frame, &pred_out)?;
+
+            let num_durations = self.durations.len() as i32;
+            let token_logits = logits.index((.., ..self.vocab_size + 1));
+            let duration_logits = logits.index((.., self.vocab_size + 1..));
+
+            let pred_token: i32 = ops::indexing::argmax_axis(&token_logits, -1, None)?.item();
+            let duration_idx: i32 = if num_durations > 0 {
+                ops::indexing::argmax_axis(&duration_logits, -1, None)?.item()
+            } else {
+                1
+            };
+
+            let duration = self.durations.get(duration_idx as usize).copied().unwrap_or(1);
+
+            if pred_token != self.blank_id {
+                let confidence = compute_confidence(&token_logits)?;
+                tokens.push(DecodedToken::with_duration(
+                    pred_token, frame, confidence, duration,
+                ));
+                last_token = Some(pred_token);
+            }
+
+            if duration == 0 {
+                symbols_at_frame += 1;
+                if symbols_at_frame >= self.max_symbols_per_step {
+                    frame += 1;
+                    symbols_at_frame = 0;
+                }
+            } else {
+                frame += duration;
+                symbols_at_frame = 0;
+            }
+        }
+
+        Ok(DecodingResult::new(tokens, seq_len))
+    }
+
+    /// Create a reusable cache for streaming decode.
+    ///
+    /// The returned cache can be passed to `decode_streaming()` and reused
+    /// across multiple transcriptions for better memory efficiency.
+    pub fn create_cache(&self) -> LstmStreamCache {
+        self.prediction.create_cache()
     }
 
     pub fn durations(&self) -> &[i32] {

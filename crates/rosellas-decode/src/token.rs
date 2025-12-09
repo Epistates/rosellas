@@ -4,6 +4,8 @@ pub struct DecodedToken {
     pub id: i32,
     pub frame: i32,
     pub confidence: f32,
+    /// Duration in frames (from TDT/RNNT duration prediction or frame interval)
+    pub duration_frames: i32,
 }
 
 impl DecodedToken {
@@ -12,6 +14,16 @@ impl DecodedToken {
             id,
             frame,
             confidence,
+            duration_frames: 1,  // Default to 1 frame
+        }
+    }
+
+    pub fn with_duration(id: i32, frame: i32, confidence: f32, duration_frames: i32) -> Self {
+        Self {
+            id,
+            frame,
+            confidence,
+            duration_frames,
         }
     }
 }

@@ -11,6 +11,8 @@ pub struct Subsampling {
     padding: i32,
     conv_channels: i32,
     final_freq_dim: i32,
+    #[allow(dead_code)]
+    dtype: Dtype,
 
     // First conv: 1 -> conv_channels
     first_conv: nn::Conv2d,
@@ -25,7 +27,7 @@ pub struct Subsampling {
 }
 
 impl Subsampling {
-    pub fn new(config: &ConformerConfig, _dtype: Dtype) -> Result<Self> {
+    pub fn new(config: &ConformerConfig, dtype: Dtype) -> Result<Self> {
         let factor = config.subsampling_factor;
         let num_conv_stages = (factor as f64).log2() as usize;
         let conv_channels = config.subsampling_conv_channels;
@@ -80,6 +82,7 @@ impl Subsampling {
             padding,
             conv_channels,
             final_freq_dim,
+            dtype,
             first_conv,
             depthwise_convs,
             pointwise_convs,
@@ -120,6 +123,8 @@ impl Subsampling {
         let x = x.reshape(&[batch, seq_out, -1])?;
 
         // Project to d_model
+        // Note: Keep output in input dtype (float32) to match Python parakeet-mlx
+        // Python MLX keeps computation in float32 even with bfloat16 weights
         let out = self.out_proj.forward(&x)?;
         Ok(out)
     }

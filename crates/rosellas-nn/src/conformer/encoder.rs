@@ -9,6 +9,7 @@ pub struct ConformerEncoder {
     config: ConformerConfig,
     subsampling: Subsampling,
     layers: Vec<ConformerBlock>,
+    #[allow(dead_code)]
     dtype: Dtype,
 }
 
@@ -36,19 +37,12 @@ impl ConformerEncoder {
         // Subsampling: reduces sequence length by factor of 4
         let x = self.subsampling.forward(x)?;
 
-        // Debug: print subsampling output
-        let sub_vec: Vec<f32> = x.as_slice().to_vec();
-        let hidden = x.shape()[2] as usize;
-        eprintln!("DEBUG subsampling output shape: {:?}", x.shape());
-        eprintln!("DEBUG subsampling frame 0 first 5: {:?}", &sub_vec[..5]);
-        eprintln!("DEBUG subsampling frame 20 first 5: {:?}", &sub_vec[20*hidden..20*hidden+5]);
-        eprintln!("DEBUG subsampling frame 50 first 5: {:?}", &sub_vec[50*hidden..50*hidden+5]);
-
         // Compute output lengths (for CTC/alignment purposes)
         let input_len = x.shape()[1];
         let lengths = Array::from_int(input_len);
 
         // Apply conformer blocks
+        // Note: Keep computation in input dtype (float32) to match Python parakeet-mlx
         let mut x = x;
         for layer in &mut self.layers {
             x = layer.forward(&x, mask)?;
@@ -70,12 +64,6 @@ impl ConformerEncoder {
     }
 
     pub fn load_weights(&mut self, weights: &WeightMap, prefix: &str) -> Result<()> {
-        eprintln!("DEBUG: Loading encoder weights with prefix '{}'", prefix);
-        eprintln!("DEBUG: Available weight keys (first 20):");
-        for (i, key) in weights.keys().take(20).enumerate() {
-            eprintln!("  {}: {}", i, key);
-        }
-
         // Subsampling expects just the encoder prefix (e.g., "encoder")
         // It internally constructs {prefix}.pre_encode.conv and {prefix}.pre_encode.out
         self.subsampling.load_weights(weights, prefix)?;

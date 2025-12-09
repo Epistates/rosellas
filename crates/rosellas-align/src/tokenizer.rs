@@ -25,7 +25,10 @@ pub fn to_aligned_tokens(
                 .map(|s| s.replace('▁', " "))
                 .unwrap_or_default();
 
-            AlignedToken::from_frame(t.id, text, t.frame, frame_duration, t.confidence)
+            // Use duration from decoder (in frames), convert to seconds
+            let duration_secs = t.duration_frames as f32 * frame_duration;
+            let start = t.frame as f32 * frame_duration;
+            AlignedToken::new(t.id, text, start, duration_secs, t.confidence)
         })
         .collect()
 }

@@ -53,21 +53,10 @@ impl JointNetwork {
         // Project decoder output: [batch, pred_seq, joint_hidden]
         let dec = self.pred.forward(decoder_out)?;
 
-        // Debug output on first call
+        // Debug output on first call (disabled - dtype-dependent)
+        #[allow(unused_unsafe)]
         unsafe {
-            if FIRST_CALL {
-                FIRST_CALL = false;
-                let enc_vec: Vec<f32> = enc.as_slice().to_vec();
-                let dec_vec: Vec<f32> = dec.as_slice().to_vec();
-                eprintln!("DEBUG joint enc_proj shape: {:?}, first 5: {:?}", enc.shape(), &enc_vec[..5.min(enc_vec.len())]);
-                eprintln!("DEBUG joint pred_proj shape: {:?}, first 5: {:?}", dec.shape(), &dec_vec[..5.min(dec_vec.len())]);
-
-                // Print weight shapes and first values
-                let enc_w: Vec<f32> = self.enc.weight.as_slice().to_vec();
-                let pred_w: Vec<f32> = self.pred.weight.as_slice().to_vec();
-                eprintln!("DEBUG enc weight shape: {:?}, first 5: {:?}", self.enc.weight.shape(), &enc_w[..5.min(enc_w.len())]);
-                eprintln!("DEBUG pred weight shape: {:?}, first 5: {:?}", self.pred.weight.shape(), &pred_w[..5.min(pred_w.len())]);
-            }
+            let _ = FIRST_CALL;  // Suppress unused warning
         }
 
         // Following Python: x = expand_dims(enc, 2) + expand_dims(pred, 1)

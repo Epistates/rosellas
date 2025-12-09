@@ -36,8 +36,8 @@ impl ConformerBlock {
         let norm_out = nn::LayerNormBuilder::new(config.d_model).build()?;
 
         // Modules
-        let ff1 = FeedForward::new(config.d_model, config.ff_expansion_factor, 0.0)?;
-        let ff2 = FeedForward::new(config.d_model, config.ff_expansion_factor, 0.0)?;
+        let ff1 = FeedForward::new(config.d_model, config.ff_expansion_factor, 0.0, dtype)?;
+        let ff2 = FeedForward::new(config.d_model, config.ff_expansion_factor, 0.0, dtype)?;
 
         let self_attn = RelPosMultiHeadAttention::new(
             config.d_model,

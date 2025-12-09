@@ -68,7 +68,7 @@ impl MultiHeadAttention {
             scores = ops::add(&scores, m)?;
         }
 
-        let attn_weights = ops::softmax_axis(&scores, -1, None)?;
+        let attn_weights = ops::softmax_axis(&scores, -1, Some(true))?;
         let attn_output = ops::matmul(&attn_weights, &v)?;
 
         // Reshape back: [batch, seq_len, d_model]

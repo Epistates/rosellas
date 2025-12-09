@@ -11,6 +11,10 @@ pub struct RelPosMultiHeadAttention {
     head_dim: i32,
     d_model: i32,
     scale: f32,
+    /// Input scaling factor (sqrt(d_model)) - only applied when xscaling=true
+    input_scale: f32,
+    /// Whether to apply input scaling (default: false, matching Python)
+    xscaling: bool,
 
     // Projections
     query_proj: nn::Linear,
@@ -37,8 +41,24 @@ impl RelPosMultiHeadAttention {
         bias: bool,
         dtype: Dtype,
     ) -> Result<Self> {
+        Self::with_xscaling(d_model, num_heads, max_len, bias, dtype, false)
+    }
+
+    pub fn with_xscaling(
+        d_model: i32,
+        num_heads: i32,
+        max_len: i32,
+        bias: bool,
+        dtype: Dtype,
+        xscaling: bool,
+    ) -> Result<Self> {
         let head_dim = d_model / num_heads;
         let scale = (head_dim as f32).powf(-0.5);
+        let input_scale = if xscaling {
+            (d_model as f32).sqrt()
+        } else {
+            1.0
+        };
 
         let query_proj = nn::LinearBuilder::new(d_model, d_model)
             .bias(bias)
@@ -68,6 +88,8 @@ impl RelPosMultiHeadAttention {
             head_dim,
             d_model,
             scale,
+            input_scale,
+            xscaling,
             query_proj,
             key_proj,
             value_proj,
@@ -90,10 +112,23 @@ impl RelPosMultiHeadAttention {
         let (batch, q_seq) = (shape[0], shape[1]);
         let k_seq = key.shape()[1];
 
-        // Project Q, K, V
-        let q = self.query_proj.forward(query)?;
-        let k = self.key_proj.forward(key)?;
-        let v = self.value_proj.forward(value)?;
+        // Conditionally apply input scaling (sqrt(d_model)) when xscaling=true
+        let (q, k, v) = if self.xscaling {
+            let query_scaled = ops::multiply(query, &Array::from_f32(self.input_scale))?;
+            let key_scaled = ops::multiply(key, &Array::from_f32(self.input_scale))?;
+            let value_scaled = ops::multiply(value, &Array::from_f32(self.input_scale))?;
+            (
+                self.query_proj.forward(&query_scaled)?,
+                self.key_proj.forward(&key_scaled)?,
+                self.value_proj.forward(&value_scaled)?,
+            )
+        } else {
+            (
+                self.query_proj.forward(query)?,
+                self.key_proj.forward(key)?,
+                self.value_proj.forward(value)?,
+            )
+        };
 
         // Get positional encoding based on input length
         let input_len = q_seq.max(k_seq);
@@ -167,8 +202,9 @@ impl RelPosMultiHeadAttention {
         // Add position bias (matrix_bd is already scaled)
         let scores = ops::add(&content_scores, &matrix_bd)?;
 
-        // Softmax
-        let attn_weights = ops::softmax_axis(&scores, -1, None)?;
+        // Softmax with precise=true for numerical stability
+        // This matches Python MLX's logsumexp-based softmax
+        let attn_weights = ops::softmax_axis(&scores, -1, Some(true))?;
 
         // Weighted sum
         let attn_out = ops::matmul(&attn_weights, &v)?;

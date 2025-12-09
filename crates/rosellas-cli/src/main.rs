@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use mlx_rs::Dtype;
-use rosellas::{Format, Parakeet, SentenceConfig, TranscribeOptions};
+use rosellas::{Format, Parakeet, PipelineMetrics, RuntimeConfig, SentenceConfig, TranscribeOptions};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Precision {
@@ -73,6 +73,10 @@ struct Cli {
     #[arg(long, env = "ROSELLAS_CACHE_DIR")]
     cache_dir: Option<PathBuf>,
 
+    /// Runtime configuration file (JSON)
+    #[arg(long, env = "ROSELLAS_CONFIG")]
+    config: Option<PathBuf>,
+
     /// Chunk duration for long audio (seconds, 0 to disable)
     #[arg(long, default_value = "120")]
     chunk_duration: f32,
@@ -97,13 +101,20 @@ struct Cli {
     #[arg(long)]
     info: bool,
 
-    /// Verbose output
+    /// Verbose output (includes timing metrics)
     #[arg(short, long)]
     verbose: bool,
+
+    /// Print only timing metrics (no transcription output)
+    #[arg(long)]
+    timings_only: bool,
 }
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    // Load runtime config (file + CLI overrides)
+    let runtime_config = load_runtime_config(&cli);
 
     // Build model
     if cli.verbose {
@@ -130,14 +141,15 @@ fn main() -> Result<()> {
         println!("Vocabulary size: {}", model.vocabulary().len());
         println!("Encoder layers: {}", model.config().encoder.n_layers);
         println!("Model dimension: {}", model.config().encoder.d_model);
+        println!("Frame duration: {:.4}s", model.frame_duration());
         return Ok(());
     }
 
     // Build transcription options
     let sentence_config = SentenceConfig {
-        max_words: cli.max_words,
-        silence_gap: cli.silence_gap,
-        max_duration: cli.max_duration,
+        max_words: cli.max_words.or(runtime_config.sentence.max_words),
+        silence_gap: cli.silence_gap.or(runtime_config.sentence.silence_gap),
+        max_duration: cli.max_duration.or(runtime_config.sentence.max_duration),
     };
 
     let options = TranscribeOptions::new()
@@ -153,7 +165,18 @@ fn main() -> Result<()> {
             eprintln!("Transcribing: {}", audio_path.display());
         }
 
-        let result = model.transcribe(audio_path, options.clone())?;
+        // Use transcribe_with_metrics for verbose/timing output
+        let (result, metrics) = model.transcribe_with_metrics(audio_path, options.clone())?;
+
+        // Print metrics if verbose or timings_only
+        if cli.verbose || cli.timings_only {
+            print_metrics(&metrics, audio_path);
+        }
+
+        // Skip output if timings_only
+        if cli.timings_only {
+            continue;
+        }
 
         // Get base output filename
         let stem = audio_path
@@ -178,4 +201,62 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Load runtime configuration from file with CLI overrides.
+fn load_runtime_config(cli: &Cli) -> RuntimeConfig {
+    let base_config = if let Some(ref config_path) = cli.config {
+        RuntimeConfig::load_or_default(config_path)
+    } else {
+        RuntimeConfig::default()
+    };
+
+    // Apply CLI overrides
+    let precision_str = match cli.precision {
+        Precision::Bf16 => "bf16",
+        Precision::Fp32 => "fp32",
+    };
+
+    base_config.merge_cli(
+        Some(precision_str),
+        Some(cli.verbose),
+        Some(cli.chunk_duration),
+        Some(cli.overlap),
+        cli.max_words,
+        cli.silence_gap,
+        cli.max_duration,
+    )
+}
+
+/// Print pipeline metrics in a readable format.
+fn print_metrics(metrics: &PipelineMetrics, audio_path: &PathBuf) {
+    eprintln!("--- Pipeline Metrics: {} ---", audio_path.display());
+
+    if let Some(d) = metrics.prepare_duration {
+        eprintln!("  Prepare (audio → mel):  {:>8.1}ms", d.as_secs_f64() * 1000.0);
+    }
+    if let Some(d) = metrics.encode_duration {
+        eprintln!("  Encode  (mel → hidden): {:>8.1}ms", d.as_secs_f64() * 1000.0);
+    }
+    if let Some(d) = metrics.decode_duration {
+        eprintln!("  Decode  (hidden → tok): {:>8.1}ms", d.as_secs_f64() * 1000.0);
+    }
+    if let Some(d) = metrics.output_duration {
+        eprintln!("  Output  (tok → text):   {:>8.1}ms", d.as_secs_f64() * 1000.0);
+    }
+    if let Some(d) = metrics.total_duration {
+        eprintln!("  Total:                  {:>8.1}ms", d.as_secs_f64() * 1000.0);
+    }
+
+    if let Some(frames) = metrics.num_frames {
+        eprintln!("  Frames processed: {}", frames);
+    }
+    if let Some(tokens) = metrics.num_tokens {
+        eprintln!("  Tokens decoded: {}", tokens);
+    }
+    if let Some(tps) = metrics.tokens_per_second() {
+        eprintln!("  Throughput: {:.1} tok/s", tps);
+    }
+
+    eprintln!("---");
 }

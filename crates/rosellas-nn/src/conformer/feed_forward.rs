@@ -1,4 +1,4 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops, Array};
+use mlx_rs::{builder::Builder, module::Module, nn, ops, Array, Dtype};
 use rosellas_core::{Result, WeightHelper, WeightMap};
 
 /// Conformer feed-forward module
@@ -7,23 +7,27 @@ use rosellas_core::{Result, WeightHelper, WeightMap};
 pub struct FeedForward {
     linear1: nn::Linear,
     linear2: nn::Linear,
+    #[allow(dead_code)]
+    dtype: Dtype,
 }
 
 impl FeedForward {
-    pub fn new(d_model: i32, expansion_factor: i32, _dropout: f32) -> Result<Self> {
+    pub fn new(d_model: i32, expansion_factor: i32, _dropout: f32, dtype: Dtype) -> Result<Self> {
         let d_ff = d_model * expansion_factor;
 
         let linear1 = nn::LinearBuilder::new(d_model, d_ff).bias(false).build()?;
         let linear2 = nn::LinearBuilder::new(d_ff, d_model).bias(false).build()?;
 
-        Ok(Self { linear1, linear2 })
+        Ok(Self { linear1, linear2, dtype })
     }
 
     pub fn forward(&mut self, x: &Array) -> Result<Array> {
         let x = self.linear1.forward(x)?;
         let x = self.swish(&x)?;
         // Note: dropout would be applied here in training mode
-        Ok(self.linear2.forward(&x)?)
+        // Keep in input dtype (float32) to match Python parakeet-mlx
+        let out = self.linear2.forward(&x)?;
+        Ok(out)
     }
 
     fn swish(&self, x: &Array) -> Result<Array> {

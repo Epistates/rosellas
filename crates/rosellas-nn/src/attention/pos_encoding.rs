@@ -60,7 +60,8 @@ impl RelativePositionalEncoding {
 
 /// Generate sinusoidal positional encodings for relative positions
 /// Positions range from (max_len-1) down to -(max_len-1)
-fn generate_relative_pe(d_model: i32, max_len: i32, dtype: Dtype) -> Result<Array> {
+/// Note: Always generates float32 to match Python parakeet-mlx
+fn generate_relative_pe(d_model: i32, max_len: i32, _dtype: Dtype) -> Result<Array> {
     let total_len = 2 * max_len - 1;
 
     // Positions from (max_len-1) down to -(max_len-1)
@@ -83,9 +84,10 @@ fn generate_relative_pe(d_model: i32, max_len: i32, dtype: Dtype) -> Result<Arra
 
     // Interleave sin and cos (sin at even indices, cos at odd)
     // Shape: [total_len, d_model]
+    // Note: Keep in float32 to match Python parakeet-mlx
     let pe = interleave_sin_cos(&sin_vals, &cos_vals)?;
 
-    Ok(pe.as_dtype(dtype)?)
+    Ok(pe)
 }
 
 /// Interleave sin and cos values: [sin0, cos0, sin1, cos1, ...]

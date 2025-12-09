@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Error, Result};
 
@@ -192,4 +192,147 @@ pub struct JointNetConfig {
     pub activation: String,
     pub encoder_hidden: i32,
     pub pred_hidden: i32,
+}
+
+// =============================================================================
+// Runtime Configuration (DeepSeek-OCR Pattern)
+// =============================================================================
+
+/// Runtime configuration for inference.
+///
+/// Separate from ModelConfig to allow CLI overrides and runtime tuning
+/// without modifying model configuration. Follows the DeepSeek-OCR pattern
+/// of flexible, hierarchical configuration with sensible defaults.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuntimeConfig {
+    /// Enable performance metrics collection
+    pub metrics_enabled: bool,
+
+    /// Print timing breakdown for each phase
+    pub print_timings: bool,
+
+    /// Verbose output (debug info to stderr)
+    pub verbose: bool,
+
+    /// Model precision: "bf16" or "fp32"
+    pub precision: String,
+
+    /// Audio chunking settings
+    pub chunking: ChunkingConfig,
+
+    /// Sentence segmentation settings
+    pub sentence: SentenceSettings,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            metrics_enabled: true,
+            print_timings: false,
+            verbose: false,
+            precision: "bf16".to_string(),
+            chunking: ChunkingConfig::default(),
+            sentence: SentenceSettings::default(),
+        }
+    }
+}
+
+impl RuntimeConfig {
+    /// Load configuration from a JSON file.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let contents = std::fs::read_to_string(path)?;
+        serde_json::from_str(&contents).map_err(Error::from)
+    }
+
+    /// Load from file if it exists, otherwise use defaults.
+    pub fn load_or_default(path: impl AsRef<Path>) -> Self {
+        Self::load(path).unwrap_or_default()
+    }
+
+    /// Merge with CLI overrides.
+    ///
+    /// CLI values take precedence when provided (Some values).
+    pub fn merge_cli(
+        mut self,
+        precision: Option<&str>,
+        verbose: Option<bool>,
+        chunk_duration: Option<f32>,
+        overlap: Option<f32>,
+        max_words: Option<usize>,
+        silence_gap: Option<f32>,
+        max_duration: Option<f32>,
+    ) -> Self {
+        if let Some(p) = precision {
+            self.precision = p.to_string();
+        }
+        if let Some(v) = verbose {
+            self.verbose = v;
+            if v {
+                self.print_timings = true;
+            }
+        }
+        if let Some(d) = chunk_duration {
+            self.chunking.chunk_duration = d;
+        }
+        if let Some(o) = overlap {
+            self.chunking.overlap = o;
+        }
+        if let Some(w) = max_words {
+            self.sentence.max_words = Some(w);
+        }
+        if let Some(g) = silence_gap {
+            self.sentence.silence_gap = Some(g);
+        }
+        if let Some(d) = max_duration {
+            self.sentence.max_duration = Some(d);
+        }
+        self
+    }
+
+    /// Save configuration to a JSON file.
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
+        let contents = serde_json::to_string_pretty(self)?;
+        std::fs::write(path, contents)?;
+        Ok(())
+    }
+
+    /// Check if using bfloat16 precision.
+    pub fn is_bf16(&self) -> bool {
+        self.precision.to_lowercase() == "bf16" || self.precision.to_lowercase() == "bfloat16"
+    }
+}
+
+/// Audio chunking configuration for long audio files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChunkingConfig {
+    /// Chunk duration in seconds (0 to disable chunking)
+    pub chunk_duration: f32,
+
+    /// Overlap between chunks in seconds
+    pub overlap: f32,
+}
+
+impl Default for ChunkingConfig {
+    fn default() -> Self {
+        Self {
+            chunk_duration: 120.0,
+            overlap: 15.0,
+        }
+    }
+}
+
+/// Sentence segmentation settings.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SentenceSettings {
+    /// Maximum words per sentence
+    pub max_words: Option<usize>,
+
+    /// Split on silence gaps longer than this (seconds)
+    pub silence_gap: Option<f32>,
+
+    /// Maximum sentence duration (seconds)
+    pub max_duration: Option<f32>,
 }

@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::process::Command;
 
 use rosellas_core::{Error, Result};
 use symphonia::core::audio::{AudioBufferRef, Signal};
@@ -10,7 +11,59 @@ use symphonia::core::probe::Hint;
 
 use crate::resample::resample;
 
+/// Load audio using ffmpeg (matches Python parakeet-mlx exactly).
+/// Falls back to symphonia if ffmpeg is not available.
 pub fn load_audio(path: impl AsRef<Path>, target_sample_rate: u32) -> Result<Vec<f32>> {
+    let path = path.as_ref();
+
+    // Try ffmpeg first for parity with Python
+    match load_audio_ffmpeg(path, target_sample_rate) {
+        Ok(samples) => return Ok(samples),
+        Err(_) => {
+            // Fall back to symphonia
+            return load_audio_symphonia(path, target_sample_rate);
+        }
+    }
+}
+
+/// Load audio using ffmpeg, matching Python's parakeet-mlx implementation exactly.
+fn load_audio_ffmpeg(path: &Path, target_sample_rate: u32) -> Result<Vec<f32>> {
+    let output = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-i", path.to_str().ok_or_else(|| Error::audio("Invalid path"))?,
+            "-threads", "0",
+            "-f", "s16le",
+            "-ac", "1",  // mono
+            "-acodec", "pcm_s16le",
+            "-ar", &target_sample_rate.to_string(),
+            "-",  // output to stdout
+        ])
+        .output()
+        .map_err(|e| Error::audio(format!("Failed to run ffmpeg: {}", e)))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::audio(format!("ffmpeg failed: {}", stderr)));
+    }
+
+    // Convert s16le bytes to f32 samples (matching Python exactly)
+    let samples: Vec<f32> = output.stdout
+        .chunks_exact(2)
+        .map(|chunk| {
+            let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
+            sample as f32 / 32768.0
+        })
+        .collect();
+
+    if samples.is_empty() {
+        return Err(Error::audio("No audio samples decoded"));
+    }
+
+    Ok(samples)
+}
+
+fn load_audio_symphonia(path: impl AsRef<Path>, target_sample_rate: u32) -> Result<Vec<f32>> {
     let path = path.as_ref();
 
     let file = std::fs::File::open(path)?;

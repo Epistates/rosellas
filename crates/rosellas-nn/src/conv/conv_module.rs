@@ -54,7 +54,6 @@ impl ConvModule {
         // Input: [batch, seq, d_model] (NLC format)
 
         // Pointwise expansion
-        // Conv1d expects NLC, so no transpose needed
         let x = self.pointwise1.forward(x)?;
         // x shape: [batch, seq, 2*d_model]
 
@@ -62,12 +61,11 @@ impl ConvModule {
         let x = self.glu(&x)?;
         // x shape: [batch, seq, d_model]
 
-        // Depthwise conv (expects NLC)
+        // Depthwise conv
         let x = self.depthwise.forward(&x)?;
         // x shape: [batch, seq, d_model]
 
-        // Batch norm - in Python MLX, BatchNorm works on the last dimension
-        // So we can pass NLC format directly (batch, seq, features)
+        // Batch norm (uses running_mean/var in eval mode)
         let x = self.batch_norm.forward(&x)?;
 
         // Swish activation
@@ -133,6 +131,8 @@ impl ConvModule {
         if let Some(rv) = weights.get(&format!("{}.batch_norm.running_var", prefix)) {
             self.batch_norm.running_var = mlx_rs::module::Param::new(Some(rv.clone()));
         }
+        // Set batch norm to eval mode (use running_mean/var instead of computing batch stats)
+        self.batch_norm.training = false;
 
         // Load pointwise conv2 (projection): {prefix}.pointwise_conv2.weight/bias
         if let Some(w) = weights.get(&format!("{}.pointwise_conv2.weight", prefix)) {

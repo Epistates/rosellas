@@ -8,3 +8,10 @@ license.workspace = true
 rosellas-core.workspace = true
 mlx-rs.workspace = true
 smallvec.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "cache_benchmarks"
+harness = false

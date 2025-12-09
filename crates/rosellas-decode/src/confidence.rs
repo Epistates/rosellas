@@ -5,7 +5,8 @@ use rosellas_core::Result;
 /// Lower entropy = higher confidence
 pub fn compute_confidence(logits: &Array) -> Result<f32> {
     // Apply softmax to get probabilities
-    let probs = ops::softmax_axis(logits, -1, None)?;
+    // Use precise=true to enable numerically stable logsumexp implementation
+    let probs = ops::softmax_axis(logits, -1, Some(true))?;
 
     // Compute entropy: -sum(p * log(p))
     let log_probs = ops::log(&ops::add(&probs, &Array::from_f32(1e-10))?)?;
@@ -29,7 +30,8 @@ pub fn compute_confidence(logits: &Array) -> Result<f32> {
 
 /// Compute confidence for a specific token from logits
 pub fn token_confidence(logits: &Array, token_id: i32) -> Result<f32> {
-    let probs = ops::softmax_axis(logits, -1, None)?;
+    // Use precise=true for more stable probability computation
+    let probs = ops::softmax_axis(logits, -1, Some(true))?;
     let prob: f32 = probs.index(token_id).item();
     Ok(prob)
 }

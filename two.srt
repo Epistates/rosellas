@@ -1,20 +1,24 @@
 1
-00:00:01,599 --> 00:00:07,359
-gs I just saw them pass behind me so maybe they're in the kitchen.
+00:00:00,320 --> 00:00:02,399
+Where are the dogs?
 
 2
-00:00:07,759 --> 00:00:09,759
-Can I get a glass of water?
+00:00:02,399 --> 00:00:07,680
+I just saw them pass behind me, so maybe they're in the kitchen.
 
 3
-00:00:09,920 --> 00:00:11,759
-Do you need it right now?
+00:00:07,759 --> 00:00:09,919
+Can I get a glass of water?
 
 4
-00:00:12,000 --> 00:00:13,599
-No.
+00:00:09,920 --> 00:00:11,999
+Do you need it right now?
 
 5
-00:00:13,920 --> 00:00:14,000
-.
+00:00:12,160 --> 00:00:13,360
+No.
+
+6
+00:00:13,920 --> 00:00:14,879
+Alright.
 
