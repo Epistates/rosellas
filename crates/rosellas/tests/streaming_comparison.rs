@@ -360,10 +360,67 @@ fn test_verified_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("\n=== STREAMING OUTPUT (two.wav) ===");
     println!("Text: {}", final_update.verified_text);
-    println!("\nTimestamps:");
+
+    // Output SRT format
+    println!("\n=== SRT FORMAT ===\n");
+
+    fn format_srt_time(ms: u32) -> String {
+        let hours = ms / 3_600_000;
+        let minutes = (ms % 3_600_000) / 60_000;
+        let seconds = (ms % 60_000) / 1000;
+        let millis = ms % 1000;
+        format!("{:02}:{:02}:{:02},{:03}", hours, minutes, seconds, millis)
+    }
+
+    // Group tokens into sentences
+    let mut current_sentence = Vec::new();
+    let mut srt_idx = 1u32;
+
     for token in &final_update.verified {
-        if !token.text.chars().all(|c| c == '.' || c == '▁') {
-            println!("{:>6}ms - {:>6}ms: {:?}", token.abs_start_ms, token.abs_end_ms, token.text);
+        current_sentence.push(token);
+
+        let is_sentence_end = token.text.ends_with('.')
+            || token.text.ends_with('?')
+            || token.text.ends_with('!')
+            || token.text == "."
+            || token.text == "?"
+            || token.text == "!";
+
+        if is_sentence_end && !current_sentence.is_empty() {
+            let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+            let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
+            let text: String = current_sentence.iter()
+                .map(|t| t.text.replace('▁', " "))
+                .collect::<String>()
+                .trim()
+                .to_string();
+
+            if !text.is_empty() {
+                println!("{}", srt_idx);
+                println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+                println!("{}", text);
+                println!();
+                srt_idx += 1;
+            }
+            current_sentence.clear();
+        }
+    }
+
+    // Remaining tokens
+    if !current_sentence.is_empty() {
+        let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+        let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
+        let text: String = current_sentence.iter()
+            .map(|t| t.text.replace('▁', " "))
+            .collect::<String>()
+            .trim()
+            .to_string();
+
+        if !text.is_empty() {
+            println!("{}", srt_idx);
+            println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+            println!("{}", text);
+            println!();
         }
     }
 

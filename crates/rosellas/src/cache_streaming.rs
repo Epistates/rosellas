@@ -1162,11 +1162,11 @@ pub struct TimestampedToken {
 /// Configuration for verified streaming.
 ///
 /// Uses natural speech boundaries (silence, sentence endings) for segmentation
-/// rather than arbitrary timing intervals.
+/// rather than arbitrary timing intervals. Full rescans provide highest accuracy.
 #[derive(Debug, Clone)]
 pub struct VerifiedStreamingConfig {
-    /// Greedy window size in milliseconds (default: 5000ms)
-    /// This is the context window for fast preview output.
+    /// Greedy window size in milliseconds (default: 10000ms)
+    /// Larger window = more context = better accuracy.
     pub greedy_window_ms: u32,
     /// Greedy update interval in milliseconds (default: 500ms)
     pub greedy_interval_ms: u32,
@@ -1178,19 +1178,26 @@ pub struct VerifiedStreamingConfig {
     /// Silence threshold (RMS) - below this is considered silence (default: 0.01)
     pub silence_threshold: f32,
     /// Maximum audio to accumulate before forcing stable (default: 30000ms)
-    /// Safety limit to prevent unbounded accumulation.
     pub max_accumulate_ms: u32,
+    /// Long silence duration to trigger full rescan (default: 2000ms)
+    /// When speaker stops for this long, do full rescan for best accuracy.
+    pub long_silence_ms: u32,
+    /// Periodic rescan interval in milliseconds (default: 30000ms)
+    /// Full rescan every N ms for accumulated error correction.
+    pub rescan_interval_ms: u32,
 }
 
 impl Default for VerifiedStreamingConfig {
     fn default() -> Self {
         Self {
-            greedy_window_ms: 5000,
+            greedy_window_ms: 10000,     // 10s window for better context
             greedy_interval_ms: 500,
             min_stable_audio_ms: 1000,
             silence_trigger_ms: 500,
             silence_threshold: 0.01,
             max_accumulate_ms: 30000,
+            long_silence_ms: 2000,       // 2s silence triggers rescan
+            rescan_interval_ms: 30000,   // Rescan every 30s
         }
     }
 }
@@ -1199,24 +1206,28 @@ impl VerifiedStreamingConfig {
     /// Lower latency with faster updates.
     pub fn low_latency() -> Self {
         Self {
-            greedy_window_ms: 3000,
+            greedy_window_ms: 5000,      // 5s window
             greedy_interval_ms: 300,
             min_stable_audio_ms: 500,
             silence_trigger_ms: 300,
             silence_threshold: 0.01,
             max_accumulate_ms: 20000,
+            long_silence_ms: 1500,       // 1.5s for rescan
+            rescan_interval_ms: 20000,   // Rescan every 20s
         }
     }
 
     /// Higher accuracy with longer context.
     pub fn high_accuracy() -> Self {
         Self {
-            greedy_window_ms: 8000,
+            greedy_window_ms: 15000,     // 15s window
             greedy_interval_ms: 500,
             min_stable_audio_ms: 2000,
             silence_trigger_ms: 800,
             silence_threshold: 0.01,
             max_accumulate_ms: 60000,
+            long_silence_ms: 2500,       // 2.5s for rescan
+            rescan_interval_ms: 45000,   // Rescan every 45s
         }
     }
 }
@@ -1224,7 +1235,7 @@ impl VerifiedStreamingConfig {
 /// Result from verified streaming.
 #[derive(Debug, Clone)]
 pub struct VerifiedStreamingUpdate {
-    /// Verified tokens (from stable, won't change)
+    /// Verified tokens (from stable/rescan, won't change)
     pub verified: Vec<TimestampedToken>,
     /// Tentative tokens (from greedy, may change)
     pub tentative: Vec<TimestampedToken>,
@@ -1232,6 +1243,8 @@ pub struct VerifiedStreamingUpdate {
     pub text: String,
     /// Verified text only
     pub verified_text: String,
+    /// Tentative text only
+    pub tentative_text: String,
     /// Verification frontier in milliseconds
     pub frontier_ms: u32,
     /// Processing latency for this update
@@ -1251,27 +1264,37 @@ pub struct VerifiedStreamingSession {
     sample_rate: u32,
 
     // Audio buffers
-    full_audio: Vec<f32>,        // All audio from frontier
-    greedy_buffer: Vec<f32>,     // Rolling window for greedy
+    complete_audio: Vec<f32>,    // ALL audio from start (never trimmed) - for rescans
+    working_audio: Vec<f32>,     // Audio from last stable frontier - for stable
+    greedy_buffer: Vec<f32>,     // Rolling window for greedy (10s default)
 
     // Timing
     total_samples: usize,        // Total samples received
-    frontier_samples: usize,     // Samples up to verification frontier
+    frontier_samples: usize,     // Samples up to stable verification frontier
     greedy_window_samples: usize,
 
     // Processing tracking (by samples)
     last_greedy_samples: usize,
     greedy_interval_samples: usize,
 
+    // Rescan tracking
+    last_rescan_samples: usize,       // When we last did full rescan
+    rescan_interval_samples: usize,   // How often to rescan (e.g., 30s)
+    long_silence_samples: usize,      // Silence threshold for rescan trigger (2s)
+
     // Silence detection for natural segmentation
     silence_samples: usize,       // Consecutive samples below threshold
     silence_threshold: f32,       // Energy threshold (RMS)
-    silence_trigger_samples: usize, // Samples of silence to trigger stable
+    silence_trigger_samples: usize, // Samples of silence to trigger stable (500ms)
     max_accumulate_samples: usize, // Safety limit for accumulation
 
-    // Token state
-    verified_tokens: Vec<TimestampedToken>,
-    tentative_tokens: Vec<TimestampedToken>,
+    // Token state (by source)
+    rescan_tokens: Vec<TimestampedToken>,    // From full rescan (highest quality)
+    stable_tokens: Vec<TimestampedToken>,    // From stable passes
+    tentative_tokens: Vec<TimestampedToken>, // From greedy (preview)
+
+    // Merged output
+    verified_tokens: Vec<TimestampedToken>,  // Best merged output
 
     // Frame timing
     frame_duration_ms: f32,
@@ -1298,6 +1321,8 @@ impl VerifiedStreamingSession {
         let greedy_interval_samples = (config.greedy_interval_ms as usize * sample_rate as usize) / 1000;
         let silence_trigger_samples = (config.silence_trigger_ms as usize * sample_rate as usize) / 1000;
         let max_accumulate_samples = (config.max_accumulate_ms as usize * sample_rate as usize) / 1000;
+        let long_silence_samples = (config.long_silence_ms as usize * sample_rate as usize) / 1000;
+        let rescan_interval_samples = (config.rescan_interval_ms as usize * sample_rate as usize) / 1000;
 
         Ok(Self {
             encoder,
@@ -1306,19 +1331,31 @@ impl VerifiedStreamingSession {
             vocabulary,
             config: config.clone(),
             sample_rate,
-            full_audio: Vec::with_capacity(sample_rate as usize * 60), // 60s capacity
+            // Audio buffers
+            complete_audio: Vec::with_capacity(sample_rate as usize * 300), // 5 min capacity
+            working_audio: Vec::with_capacity(sample_rate as usize * 60),   // 60s capacity
             greedy_buffer: Vec::with_capacity(greedy_window_samples * 2),
+            // Timing
             total_samples: 0,
             frontier_samples: 0,
             greedy_window_samples,
+            // Processing tracking
             last_greedy_samples: 0,
             greedy_interval_samples,
+            // Rescan tracking
+            last_rescan_samples: 0,
+            rescan_interval_samples,
+            long_silence_samples,
+            // Silence detection
             silence_samples: 0,
             silence_threshold: config.silence_threshold,
             silence_trigger_samples,
             max_accumulate_samples,
-            verified_tokens: Vec::new(),
+            // Token state
+            rescan_tokens: Vec::new(),
+            stable_tokens: Vec::new(),
             tentative_tokens: Vec::new(),
+            verified_tokens: Vec::new(),
             frame_duration_ms,
         })
     }
@@ -1327,9 +1364,10 @@ impl VerifiedStreamingSession {
     pub fn add_audio(&mut self, samples: &[f32]) -> Result<VerifiedStreamingUpdate> {
         let start = std::time::Instant::now();
 
-        // Add to buffers
-        self.full_audio.extend_from_slice(samples);
-        self.greedy_buffer.extend_from_slice(samples);
+        // Add to ALL buffers
+        self.complete_audio.extend_from_slice(samples);  // Never trimmed - for rescans
+        self.working_audio.extend_from_slice(samples);   // From last stable frontier
+        self.greedy_buffer.extend_from_slice(samples);   // Rolling window
         self.total_samples += samples.len();
 
         // Trim greedy buffer to window size
@@ -1355,13 +1393,38 @@ impl VerifiedStreamingSession {
             self.last_greedy_samples = self.total_samples;
         }
 
+        // Check for full rescan triggers:
+        // 1. Long silence (2s+) - end of utterance, rescan everything
+        // 2. Periodic interval (30s) - correct accumulated errors
+        let samples_since_rescan = self.total_samples - self.last_rescan_samples;
+        let long_silence_trigger = self.silence_samples >= self.long_silence_samples
+            && self.complete_audio.len() >= self.sample_rate as usize * 2; // At least 2s audio
+        let periodic_rescan_trigger = samples_since_rescan >= self.rescan_interval_samples
+            && self.complete_audio.len() >= self.sample_rate as usize * 5; // At least 5s audio
+
+        if long_silence_trigger || periodic_rescan_trigger {
+            if std::env::var("ROSELLAS_DEBUG").is_ok() {
+                if long_silence_trigger {
+                    eprintln!("[DEBUG] Long silence ({:.1}s), triggering FULL RESCAN from start",
+                             self.silence_samples as f32 / self.sample_rate as f32);
+                } else {
+                    eprintln!("[DEBUG] Periodic rescan ({:.1}s since last), triggering FULL RESCAN",
+                             samples_since_rescan as f32 / self.sample_rate as f32);
+                }
+            }
+            self.full_rescan()?;
+            self.last_rescan_samples = self.total_samples;
+            self.silence_samples = 0;
+            return Ok(self.build_update(start.elapsed().as_secs_f32() * 1000.0));
+        }
+
         // Process stable when:
         // 1. Silence detected (natural pause) - let speaker's pauses segment, OR
         // 2. Max accumulation reached (safety limit)
         let min_stable_samples = (self.config.min_stable_audio_ms as usize * self.sample_rate as usize) / 1000;
         let silence_trigger = self.silence_samples >= self.silence_trigger_samples
-            && self.full_audio.len() >= min_stable_samples;
-        let max_trigger = self.full_audio.len() >= self.max_accumulate_samples;
+            && self.working_audio.len() >= min_stable_samples;
+        let max_trigger = self.working_audio.len() >= self.max_accumulate_samples;
 
         if silence_trigger || max_trigger {
             if std::env::var("ROSELLAS_DEBUG").is_ok() {
@@ -1434,11 +1497,82 @@ impl VerifiedStreamingSession {
         Ok(())
     }
 
+    /// Full rescan from start - highest accuracy, corrects all accumulated errors.
+    /// Like batch mode but during streaming.
+    fn full_rescan(&mut self) -> Result<()> {
+        use rosellas_audio::MlxLogMelExtractor;
+
+        if self.complete_audio.is_empty() {
+            return Ok(());
+        }
+
+        let audio_duration_ms = self.complete_audio.len() * 1000 / self.sample_rate as usize;
+
+        // Debug
+        if std::env::var("ROSELLAS_DEBUG").is_ok() {
+            eprintln!("[DEBUG] FULL RESCAN: {} samples ({:.1}s) from start",
+                     self.complete_audio.len(),
+                     self.complete_audio.len() as f32 / self.sample_rate as f32);
+        }
+
+        // Extract mel from COMPLETE audio (like batch mode)
+        let mel_extractor = MlxLogMelExtractor::new(&self.mel_config)?;
+        let mel = mel_extractor.extract(&self.complete_audio, Dtype::Float32)?;
+
+        // Run encoder and decoder (fresh state, like batch)
+        let (encoder_output, _) = self.encoder.forward(&mel, None)?;
+        let (tokens, _, _) = self.decoder.decode_chunk(&encoder_output, None, 0)?;
+
+        // Convert to timestamped tokens (offset=0, from absolute start)
+        let rescan_tokens: Vec<TimestampedToken> = tokens
+            .iter()
+            .filter_map(|t| {
+                let text = self.vocabulary.get(t.id as usize)?.clone();
+                // Skip blank/dot/space tokens
+                if text.chars().all(|c| c == '.' || c == '▁' || c.is_whitespace()) {
+                    return None;
+                }
+                let frame_start_ms = (t.frame as f32 * self.frame_duration_ms) as u32;
+                let frame_end_ms = frame_start_ms + (t.duration_frames as f32 * self.frame_duration_ms) as u32;
+                Some(TimestampedToken {
+                    id: t.id,
+                    text,
+                    abs_start_ms: frame_start_ms,  // From absolute start
+                    abs_end_ms: frame_end_ms,
+                    confidence: t.confidence,
+                    verified: true,  // Rescan = highest quality
+                })
+            })
+            .collect();
+
+        // Rescan output REPLACES everything (highest authority)
+        self.rescan_tokens = rescan_tokens.clone();
+        self.verified_tokens = rescan_tokens;
+
+        // Reset stable tokens (will rebuild from new frontier)
+        self.stable_tokens.clear();
+
+        // Update frontier to end of rescan
+        self.frontier_samples = self.complete_audio.len();
+
+        // Clear working audio (start fresh from new frontier)
+        self.working_audio.clear();
+
+        // Debug
+        if std::env::var("ROSELLAS_DEBUG").is_ok() {
+            let text: String = self.verified_tokens.iter().map(|t| t.text.as_str()).collect();
+            eprintln!("[DEBUG] RESCAN complete: {:?}, new frontier={}ms",
+                     text, audio_duration_ms);
+        }
+
+        Ok(())
+    }
+
     /// Process stable (authority, verifies and advances frontier).
     fn process_stable(&mut self) -> Result<()> {
         use rosellas_audio::MlxLogMelExtractor;
 
-        if self.full_audio.is_empty() {
+        if self.working_audio.is_empty() {
             return Ok(());
         }
 
@@ -1448,12 +1582,12 @@ impl VerifiedStreamingSession {
         // Debug
         if std::env::var("ROSELLAS_DEBUG").is_ok() {
             eprintln!("[DEBUG] Stable: {} samples from frontier {}ms",
-                     self.full_audio.len(), offset_ms);
+                     self.working_audio.len(), offset_ms);
         }
 
         // Extract mel using batch extractor (proper per-feature normalization)
         let mel_extractor = MlxLogMelExtractor::new(&self.mel_config)?;
-        let mel = mel_extractor.extract(&self.full_audio, Dtype::Float32)?;
+        let mel = mel_extractor.extract(&self.working_audio, Dtype::Float32)?;
 
         // Run encoder and decoder
         let (encoder_output, _) = self.encoder.forward(&mel, None)?;
@@ -1555,13 +1689,13 @@ impl VerifiedStreamingSession {
         let new_frontier_samples = (new_frontier_ms as usize * self.sample_rate as usize) / 1000;
 
         if new_frontier_samples > self.frontier_samples {
-            // Calculate how many samples to trim from full_audio
+            // Calculate how many samples to trim from working_audio
             let samples_to_trim = new_frontier_samples - self.frontier_samples;
 
-            if samples_to_trim < self.full_audio.len() {
-                self.full_audio.drain(..samples_to_trim);
+            if samples_to_trim < self.working_audio.len() {
+                self.working_audio.drain(..samples_to_trim);
             } else {
-                self.full_audio.clear();
+                self.working_audio.clear();
             }
 
             self.frontier_samples = new_frontier_samples;
@@ -1569,66 +1703,26 @@ impl VerifiedStreamingSession {
     }
 
     /// Finalize and get final transcription.
+    /// Does a FULL RESCAN from start for highest accuracy.
     pub fn finalize(&mut self) -> Result<VerifiedStreamingUpdate> {
-        use rosellas_audio::MlxLogMelExtractor;
         let start = std::time::Instant::now();
 
-        // Process ALL remaining audio as final stable pass
-        // End-of-stream IS the sentence boundary - verify everything
-        if !self.full_audio.is_empty() {
-            let offset_ms = self.frontier_ms();
-
-            // Extract mel using batch extractor
-            let mel_extractor = MlxLogMelExtractor::new(&self.mel_config)?;
-            let mel = mel_extractor.extract(&self.full_audio, Dtype::Float32)?;
-
+        // FULL RESCAN from start - like batch mode
+        // This gives us the highest quality final output
+        if !self.complete_audio.is_empty() {
             if std::env::var("ROSELLAS_DEBUG").is_ok() {
-                eprintln!("[DEBUG] Finalize: {} samples from frontier {}ms", self.full_audio.len(), offset_ms);
+                eprintln!("[DEBUG] Finalize: FULL RESCAN of {} samples ({:.1}s)",
+                         self.complete_audio.len(),
+                         self.complete_audio.len() as f32 / self.sample_rate as f32);
             }
-
-            // Run encoder and decoder
-            let (encoder_output, _) = self.encoder.forward(&mel, None)?;
-            let (tokens, _, _) = self.decoder.decode_chunk(&encoder_output, None, 0)?;
-
-            // Convert to timestamped tokens - ALL are verified at end of stream
-            let final_tokens: Vec<TimestampedToken> = tokens
-                .iter()
-                .filter_map(|t| {
-                    let text = self.vocabulary.get(t.id as usize)?.clone();
-                    // Skip blank/space-only tokens
-                    if text.chars().all(|c| c == '.' || c == '▁' || c.is_whitespace()) {
-                        return None;
-                    }
-                    let frame_start_ms = (t.frame as f32 * self.frame_duration_ms) as u32;
-                    let frame_end_ms = frame_start_ms + (t.duration_frames.max(1) as f32 * self.frame_duration_ms) as u32;
-
-                    Some(TimestampedToken {
-                        id: t.id,
-                        text,
-                        abs_start_ms: offset_ms + frame_start_ms,
-                        abs_end_ms: offset_ms + frame_end_ms,
-                        confidence: t.confidence,
-                        verified: true, // End of stream = verified
-                    })
-                })
-                .collect();
-
-            if !final_tokens.is_empty() {
-                if std::env::var("ROSELLAS_DEBUG").is_ok() {
-                    let text: String = final_tokens.iter().map(|t| t.text.as_str()).collect();
-                    eprintln!("[DEBUG] Finalize verified: {:?}", text);
-                }
-                // Replace/extend verified tokens with final pass
-                self.verified_tokens = final_tokens;
-            }
+            self.full_rescan()?;
         }
 
-        // Also include any pending tentative tokens as verified
-        for t in &mut self.tentative_tokens {
-            t.verified = true;
-        }
-        // If we have tentative but no verified, use tentative
+        // If rescan produced nothing, fall back to tentative
         if self.verified_tokens.is_empty() && !self.tentative_tokens.is_empty() {
+            for t in &mut self.tentative_tokens {
+                t.verified = true;
+            }
             self.verified_tokens = std::mem::take(&mut self.tentative_tokens);
         }
 
@@ -1637,14 +1731,18 @@ impl VerifiedStreamingSession {
 
     /// Reset for new utterance.
     pub fn reset(&mut self) {
-        self.full_audio.clear();
+        self.complete_audio.clear();
+        self.working_audio.clear();
         self.greedy_buffer.clear();
         self.total_samples = 0;
         self.frontier_samples = 0;
-        self.verified_tokens.clear();
-        self.tentative_tokens.clear();
         self.last_greedy_samples = 0;
+        self.last_rescan_samples = 0;
         self.silence_samples = 0;
+        self.rescan_tokens.clear();
+        self.stable_tokens.clear();
+        self.tentative_tokens.clear();
+        self.verified_tokens.clear();
     }
 
     /// Get current frontier in milliseconds.
@@ -1696,6 +1794,7 @@ impl VerifiedStreamingSession {
             tentative: self.tentative_tokens.clone(),
             text,
             verified_text,
+            tentative_text,
             frontier_ms: frontier,
             latency_ms,
         }
