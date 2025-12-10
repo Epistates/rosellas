@@ -10,7 +10,14 @@ use rosellas_core::{
 use rosellas_decode::{CtcDecoder, DecodingResult, RnntDecoder, TdtDecoder};
 use rosellas_nn::ConformerEncoder;
 
+use crate::cache_streaming::{
+    CacheStreamingConfig, CacheStreamingSession,
+    EncoderCacheConfig, EncoderCacheStreamingSession,
+    SlidingWindowConfig, SlidingWindowSession,
+    VerifiedStreamingConfig, VerifiedStreamingSession,
+};
 use crate::inference::{Decoder, Encoder, PipelineMetrics};
+use crate::streaming::{SessionConfig, StreamingSession};
 use crate::{TranscribeOptions, Transcription};
 
 /// Main Parakeet model
@@ -131,6 +138,271 @@ impl Parakeet {
         let hop = self.config.preprocessor.hop_samples();
         let subsample = self.config.encoder.subsampling_factor;
         (hop as f32 * subsample as f32) / self.config.preprocessor.sample_rate as f32
+    }
+
+    /// Get the model dtype
+    pub fn dtype(&self) -> Dtype {
+        self.dtype
+    }
+
+    /// Convert this model into a streaming session.
+    ///
+    /// This consumes the model because the streaming session needs ownership
+    /// of the encoder and decoder components.
+    ///
+    /// Currently only TDT models are supported for streaming.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let model = Parakeet::from_pretrained("nvidia/parakeet-tdt-0.6b-v2")?
+    ///     .bf16()
+    ///     .build()?;
+    ///
+    /// let mut session = model.into_stream(SessionConfig::default())?;
+    ///
+    /// for chunk in audio_chunks {
+    ///     let update = session.add_audio(&chunk)?;
+    ///     println!("{}", update.partial_text);
+    /// }
+    ///
+    /// let final_result = session.finalize()?;
+    /// ```
+    pub fn into_stream(self, config: SessionConfig) -> Result<StreamingSession> {
+        // Only TDT models support streaming currently
+        let decoder = match self.decoder {
+            DecoderVariant::Tdt(dec) => dec,
+            DecoderVariant::Rnnt(_) => {
+                return Err(rosellas_core::Error::Config(
+                    "Streaming is only supported for TDT models".into(),
+                ))
+            }
+            DecoderVariant::Ctc(_) => {
+                return Err(rosellas_core::Error::Config(
+                    "Streaming is only supported for TDT models".into(),
+                ))
+            }
+        };
+
+        let vocabulary = self.config.joint.vocabulary.clone();
+        let dtype = self.dtype;
+
+        StreamingSession::new(
+            config,
+            &self.config,
+            self.encoder,
+            decoder,
+            vocabulary,
+            dtype,
+        )
+    }
+
+    /// Convert this model into a cache-aware streaming session.
+    ///
+    /// This uses mel context caching to provide better accuracy than
+    /// basic streaming by including past audio context with each chunk.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+    ///     .bf16()
+    ///     .build()?;
+    ///
+    /// let mut session = model.into_cache_stream(CacheStreamingConfig::default())?;
+    ///
+    /// for chunk in audio_chunks {
+    ///     let update = session.add_audio(&chunk)?;
+    ///     println!("{}", update.partial_text);
+    /// }
+    /// ```
+    pub fn into_cache_stream(self, config: CacheStreamingConfig) -> Result<CacheStreamingSession> {
+        // Only TDT models support streaming
+        let decoder = match self.decoder {
+            DecoderVariant::Tdt(dec) => dec,
+            DecoderVariant::Rnnt(_) => {
+                return Err(rosellas_core::Error::Config(
+                    "Cache-aware streaming is only supported for TDT models".into(),
+                ))
+            }
+            DecoderVariant::Ctc(_) => {
+                return Err(rosellas_core::Error::Config(
+                    "Cache-aware streaming is only supported for TDT models".into(),
+                ))
+            }
+        };
+
+        let vocabulary = self.config.joint.vocabulary.clone();
+        let dtype = self.dtype;
+
+        CacheStreamingSession::new(
+            config,
+            &self.config,
+            self.encoder,
+            decoder,
+            vocabulary,
+            dtype,
+        )
+    }
+
+    /// Convert this model into an encoder-cache streaming session.
+    ///
+    /// This uses encoder-level caching (NeMo-style) for efficient streaming.
+    /// Per-layer attention K/V and conv states are cached, avoiding the
+    /// redundant re-processing of context that mel-level caching requires.
+    ///
+    /// This is more efficient than `into_cache_stream()` especially for
+    /// long audio streams.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+    ///     .bf16()
+    ///     .build()?;
+    ///
+    /// let mut session = model.into_encoder_cache_stream(EncoderCacheConfig::default())?;
+    ///
+    /// for chunk in audio_chunks {
+    ///     let update = session.add_audio(&chunk)?;
+    ///     println!("{}", update.partial_text);
+    /// }
+    /// ```
+    pub fn into_encoder_cache_stream(
+        self,
+        config: EncoderCacheConfig,
+    ) -> Result<EncoderCacheStreamingSession> {
+        // Only TDT models support streaming
+        let decoder = match self.decoder {
+            DecoderVariant::Tdt(dec) => dec,
+            DecoderVariant::Rnnt(_) => {
+                return Err(rosellas_core::Error::Config(
+                    "Encoder-cache streaming is only supported for TDT models".into(),
+                ))
+            }
+            DecoderVariant::Ctc(_) => {
+                return Err(rosellas_core::Error::Config(
+                    "Encoder-cache streaming is only supported for TDT models".into(),
+                ))
+            }
+        };
+
+        let vocabulary = self.config.joint.vocabulary.clone();
+        let dtype = self.dtype;
+
+        EncoderCacheStreamingSession::new(
+            config,
+            &self.config,
+            self.encoder,
+            decoder,
+            vocabulary,
+            dtype,
+        )
+    }
+
+    /// Convert to sliding window batch streaming session.
+    ///
+    /// This mode processes overlapping windows using true batch mode:
+    /// - Each window is processed like a complete batch inference
+    /// - Uses proper per-feature normalization (same as batch)
+    /// - Higher latency (~1s) but better accuracy than streaming
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+    ///     .bf16()
+    ///     .build()?;
+    ///
+    /// let mut session = model.into_sliding_window(SlidingWindowConfig::default())?;
+    ///
+    /// for chunk in audio_chunks {
+    ///     let update = session.add_audio(&chunk)?;
+    ///     println!("{}", update.partial_text);
+    /// }
+    /// ```
+    pub fn into_sliding_window(
+        self,
+        config: SlidingWindowConfig,
+    ) -> Result<SlidingWindowSession> {
+        // Only TDT models support streaming
+        let decoder = match self.decoder {
+            DecoderVariant::Tdt(dec) => dec,
+            DecoderVariant::Rnnt(_) => {
+                return Err(rosellas_core::Error::Config(
+                    "Sliding window streaming is only supported for TDT models".into(),
+                ))
+            }
+            DecoderVariant::Ctc(_) => {
+                return Err(rosellas_core::Error::Config(
+                    "Sliding window streaming is only supported for TDT models".into(),
+                ))
+            }
+        };
+
+        let vocabulary = self.config.joint.vocabulary.clone();
+
+        SlidingWindowSession::new(
+            self.encoder,
+            decoder,
+            &self.config,
+            vocabulary,
+            config,
+        )
+    }
+
+    /// Convert to verified streaming session (greedy + stable with timestamps).
+    ///
+    /// This mode provides:
+    /// - Fast greedy output (5s window, updated every 500ms) - tentative
+    /// - Stable verification (every 5s) - authoritative, advances frontier
+    /// - Timestamp-based frontier tracking
+    /// - Never reprocesses verified audio
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+    ///     .bf16()
+    ///     .build()?;
+    ///
+    /// let mut session = model.into_verified_stream(VerifiedStreamingConfig::default())?;
+    ///
+    /// for chunk in audio_chunks {
+    ///     let update = session.add_audio(&chunk)?;
+    ///     // update.verified_text - stable, won't change
+    ///     // update.text - verified + tentative
+    ///     println!("[{}ms] {}", update.frontier_ms, update.text);
+    /// }
+    /// ```
+    pub fn into_verified_stream(
+        self,
+        config: VerifiedStreamingConfig,
+    ) -> Result<VerifiedStreamingSession> {
+        // Only TDT models support streaming
+        let decoder = match self.decoder {
+            DecoderVariant::Tdt(dec) => dec,
+            DecoderVariant::Rnnt(_) => {
+                return Err(rosellas_core::Error::Config(
+                    "Verified streaming is only supported for TDT models".into(),
+                ))
+            }
+            DecoderVariant::Ctc(_) => {
+                return Err(rosellas_core::Error::Config(
+                    "Verified streaming is only supported for TDT models".into(),
+                ))
+            }
+        };
+
+        let vocabulary = self.config.joint.vocabulary.clone();
+
+        VerifiedStreamingSession::new(
+            self.encoder,
+            decoder,
+            &self.config,
+            vocabulary,
+            config,
+        )
     }
 }
 

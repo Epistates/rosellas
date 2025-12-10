@@ -185,6 +185,98 @@ impl TdtDecoder {
         self.prediction.create_cache()
     }
 
+    /// Decode a single chunk of encoder output, maintaining state for streaming.
+    ///
+    /// Unlike `decode()` which processes complete audio, this method:
+    /// - Accepts previous LSTM state
+    /// - Returns new LSTM state for the next chunk
+    /// - Tracks frame offset for timestamp alignment
+    ///
+    /// # Arguments
+    /// * `encoder_output` - Encoder output for this chunk [1, chunk_frames, d_model]
+    /// * `state` - Previous LSTM state (None for first chunk)
+    /// * `frame_offset` - Starting frame index for this chunk (for timestamps)
+    ///
+    /// # Returns
+    /// * Tuple of (decoded tokens, new LSTM state, last token emitted)
+    pub fn decode_chunk(
+        &mut self,
+        encoder_output: &Array,
+        state: Option<(Array, Array)>,
+        frame_offset: i32,
+    ) -> Result<(Vec<DecodedToken>, Option<(Array, Array)>, Option<i32>)> {
+        let seq_len = encoder_output.shape()[1];
+        let mut tokens = Vec::new();
+
+        // Start with provided state
+        let mut last_token: Option<i32> = None;
+        let mut current_state: Option<(Array, Array)> = state;
+
+        let mut frame = 0;
+        let mut symbols_at_frame = 0;
+
+        while frame < seq_len {
+            let enc_frame = encoder_output.index((.., frame..frame + 1, ..));
+
+            // Prediction network forward with current state
+            let (pred_out, new_state) = self.prediction.forward(last_token, current_state)?;
+
+            let logits = self.joint.forward(&enc_frame, &pred_out)?;
+
+            let num_durations = self.durations.len() as i32;
+            let token_logits = logits.index((.., ..self.vocab_size + 1));
+            let duration_logits = logits.index((.., self.vocab_size + 1..));
+
+            let pred_token: i32 = ops::indexing::argmax_axis(&token_logits, -1, None)?.item();
+            let duration_idx: i32 = if num_durations > 0 {
+                ops::indexing::argmax_axis(&duration_logits, -1, None)?.item()
+            } else {
+                1
+            };
+
+            let duration = self.durations.get(duration_idx as usize).copied().unwrap_or(1);
+
+            if pred_token != self.blank_id {
+                let confidence = compute_confidence(&token_logits)?;
+                // Use frame_offset for absolute frame position
+                tokens.push(DecodedToken::with_duration(
+                    pred_token,
+                    frame_offset + frame,
+                    confidence,
+                    duration,
+                ));
+                last_token = Some(pred_token);
+                current_state = Some(new_state);
+            } else {
+                // Blank: update state but don't emit token
+                current_state = Some(new_state);
+            }
+
+            if duration == 0 {
+                symbols_at_frame += 1;
+                if symbols_at_frame >= self.max_symbols_per_step {
+                    frame += 1;
+                    symbols_at_frame = 0;
+                }
+            } else {
+                frame += duration;
+                symbols_at_frame = 0;
+            }
+        }
+
+        Ok((tokens, current_state, last_token))
+    }
+
+    /// Get the prediction network's hidden size for cache creation.
+    pub fn hidden_size(&self) -> i32 {
+        self.prediction.hidden_size()
+    }
+
+    /// Get the number of LSTM layers.
+    pub fn num_layers(&self) -> usize {
+        self.prediction.num_layers()
+    }
+
     pub fn durations(&self) -> &[i32] {
         &self.durations
     }

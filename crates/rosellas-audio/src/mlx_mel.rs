@@ -128,8 +128,27 @@ impl MlxLogMelExtractor {
         // Log transform with epsilon for stability
         let log_mel = ops::log(&ops::add(&mel, &Array::from_f32(1e-5))?)?;
 
+        let debug = std::env::var("ROSELLAS_DEBUG").is_ok();
+        if debug {
+            let lm_data: Vec<f32> = log_mel.as_slice().to_vec();
+            let lm_mean: f32 = lm_data.iter().sum::<f32>() / lm_data.len() as f32;
+            let lm_min = lm_data.iter().cloned().fold(f32::INFINITY, f32::min);
+            let lm_max = lm_data.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            eprintln!("[DEBUG] BATCH log_mel BEFORE norm: shape={:?}, mean={:.4}, min={:.4}, max={:.4}",
+                     log_mel.shape(), lm_mean, lm_min, lm_max);
+        }
+
         // Normalize (per-feature or global)
         let normalized = self.normalize(&log_mel)?;
+
+        if debug {
+            let norm_data: Vec<f32> = normalized.as_slice().to_vec();
+            let norm_mean: f32 = norm_data.iter().sum::<f32>() / norm_data.len() as f32;
+            let norm_min = norm_data.iter().cloned().fold(f32::INFINITY, f32::min);
+            let norm_max = norm_data.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            eprintln!("[DEBUG] BATCH log_mel AFTER norm: shape={:?}, mean={:.4}, min={:.4}, max={:.4}",
+                     normalized.shape(), norm_mean, norm_min, norm_max);
+        }
 
         // Transpose to [num_frames, n_mels] and add batch dimension
         let output = normalized.transpose_axes(&[1, 0])?; // [num_frames, 128]
@@ -137,6 +156,61 @@ impl MlxLogMelExtractor {
 
         // Cast to requested dtype
         output.as_dtype(dtype).map_err(Into::into)
+    }
+
+    /// Extract raw (unnormalized) log mel spectrogram.
+    ///
+    /// Returns shape [n_mels, num_frames] without normalization or transposition.
+    /// Useful for computing per-bin statistics.
+    pub fn extract_raw(&self, audio: &[f32], dtype: Dtype) -> Result<Array> {
+        // Convert audio to MLX array
+        let mut x = Array::from_slice(audio, &[audio.len() as i32]);
+
+        // Apply pre-emphasis
+        if let Some(coeff) = self.preemph {
+            if coeff > 0.0 {
+                x = self.apply_preemphasis(&x, coeff)?;
+            }
+        }
+
+        // Reflect pad for STFT centering
+        let padding = self.n_fft / 2;
+        x = self.reflect_pad(&x, padding)?;
+
+        // Create strided frames
+        let num_samples = x.shape()[0] as usize;
+        let num_frames = (num_samples - self.win_length + self.hop_length) / self.hop_length;
+
+        let frames = ops::as_strided(
+            &x,
+            &[num_frames as i32, self.n_fft as i32],
+            &[self.hop_length as i64, 1],
+            Some(0),
+        )?;
+
+        // Apply window and compute FFT
+        let windowed = ops::multiply(&frames, &self.window)?;
+        let fft_out = fft::rfft(&windowed, None, Some(-1))?;
+
+        // L1 magnitude
+        let magnitude = self.l1_magnitude(&fft_out)?;
+
+        // Apply power
+        let power_spec = if (self.mag_power - 1.0).abs() > 1e-6 {
+            ops::power(&magnitude, &Array::from_f32(self.mag_power))?
+        } else {
+            magnitude
+        };
+
+        // Apply mel filterbank
+        let power_t = power_spec.transpose_axes(&[1, 0])?;
+        let mel = ops::matmul(&self.mel_filterbank, &power_t)?;
+
+        // Log transform with epsilon
+        let log_mel = ops::log(&ops::add(&mel, &Array::from_f32(1e-5))?)?;
+
+        // Return raw log_mel [n_mels, num_frames], no normalization
+        log_mel.as_dtype(dtype).map_err(Into::into)
     }
 
     /// Apply pre-emphasis filter.
@@ -219,6 +293,18 @@ impl MlxLogMelExtractor {
             let std_safe = ops::add(&std, &epsilon)?;
             ops::divide(&centered, &std_safe).map_err(Into::into)
         }
+    }
+}
+
+impl MlxLogMelExtractor {
+    /// Get the precomputed window array.
+    pub fn window(&self) -> &Array {
+        &self.window
+    }
+
+    /// Get the precomputed mel filterbank.
+    pub fn mel_filterbank(&self) -> &Array {
+        &self.mel_filterbank
     }
 }
 

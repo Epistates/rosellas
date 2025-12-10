@@ -94,6 +94,75 @@ impl ConformerBlock {
         Ok(self.norm_out.forward(&x)?)
     }
 
+    /// Streaming forward pass with attention and conv caching.
+    ///
+    /// # Arguments
+    /// * `x` - New input frames [batch, seq, d_model]
+    /// * `attn_cache` - Optional attention K/V cache [batch, cached_seq, d_model * 2]
+    /// * `conv_cache` - Optional conv left padding cache [batch, d_model, kernel_size - 1]
+    /// * `max_attn_cache` - Maximum attention cache size
+    ///
+    /// # Returns
+    /// * Output tensor [batch, seq, d_model]
+    /// * Updated attention cache
+    /// * Updated conv cache
+    pub fn forward_streaming(
+        &mut self,
+        x: &Array,
+        attn_cache: Option<&Array>,
+        conv_cache: Option<&Array>,
+        max_attn_cache: i32,
+    ) -> Result<(Array, Array, Array)> {
+        // Macaron-net style computation with caching
+        // All inputs/outputs are [batch, seq, d_model] = NLC format
+
+        // x = x + 0.5 * FF1(norm_ff1(x))
+        // FF is stateless (no cache needed)
+        let ff1_in = self.norm_ff1.forward(x)?;
+        let ff1_out = self.ff1.forward(&ff1_in)?;
+        let ff1_scaled = ops::multiply(&ff1_out, &Array::from_f32(0.5))?;
+        let x = ops::add(x, &ff1_scaled)?;
+
+        // x = x + Self-Attention(norm_self_att(x)) with K/V cache
+        let attn_in = self.norm_self_att.forward(&x)?;
+        let (attn_out, new_attn_cache) = self.self_attn.forward_streaming(
+            &attn_in,
+            attn_cache,
+            max_attn_cache,
+        )?;
+        let x = ops::add(&x, &attn_out)?;
+
+        // x = x + Conv(norm_conv(x)) with conv cache
+        let conv_in = self.norm_conv.forward(&x)?;
+        let (conv_out, new_conv_cache) = self.conv_module.forward_streaming(
+            &conv_in,
+            conv_cache,
+        )?;
+        let x = ops::add(&x, &conv_out)?;
+
+        // x = x + 0.5 * FF2(norm_ff2(x))
+        // FF is stateless
+        let ff2_in = self.norm_ff2.forward(&x)?;
+        let ff2_out = self.ff2.forward(&ff2_in)?;
+        let ff2_scaled = ops::multiply(&ff2_out, &Array::from_f32(0.5))?;
+        let x = ops::add(&x, &ff2_scaled)?;
+
+        // Final LayerNorm
+        let output = self.norm_out.forward(&x)?;
+
+        Ok((output, new_attn_cache, new_conv_cache))
+    }
+
+    /// Get required conv cache size for streaming.
+    pub fn conv_cache_size(&self) -> i32 {
+        self.conv_module.cache_size()
+    }
+
+    /// Get d_model dimension.
+    pub fn d_model(&self) -> i32 {
+        self.d_model
+    }
+
     pub fn load_weights(&mut self, weights: &WeightMap, prefix: &str) -> Result<()> {
         // Load LayerNorm weights
         load_layer_norm(&mut self.norm_ff1, weights, &format!("{}.norm_feed_forward1", prefix))?;
@@ -109,6 +178,56 @@ impl ConformerBlock {
         self.conv_module.load_weights(weights, &format!("{}.conv", prefix))?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mlx_rs::Dtype;
+    use rosellas_core::ConformerConfig;
+
+    fn test_config() -> ConformerConfig {
+        ConformerConfig {
+            feat_in: 80,
+            n_layers: 1,
+            d_model: 64,
+            n_heads: 4,
+            ff_expansion_factor: 4,
+            subsampling_factor: 4,
+            self_attention_model: "rel_pos".to_string(),
+            subsampling: "dw_striding".to_string(),
+            conv_kernel_size: 31,
+            subsampling_conv_channels: 64,
+            pos_emb_max_len: 5000,
+            causal_downsampling: false,
+            use_bias: true,
+            xscaling: false,
+            subsampling_conv_chunking_factor: 1,
+            att_context_size: None,
+        }
+    }
+
+    #[test]
+    fn test_conformer_block_streaming() {
+        let config = test_config();
+        let mut block = ConformerBlock::new(&config, Dtype::Float32).unwrap();
+
+        // First chunk: no cache
+        let x1 = Array::ones::<f32>(&[1, 10, 64]).unwrap();
+        let (out1, attn_cache1, conv_cache1) = block
+            .forward_streaming(&x1, None, None, 32)
+            .unwrap();
+
+        assert_eq!(out1.shape(), &[1, 10, 64]);
+
+        // Second chunk with cache
+        let x2 = Array::ones::<f32>(&[1, 10, 64]).unwrap();
+        let (out2, _attn_cache2, _conv_cache2) = block
+            .forward_streaming(&x2, Some(&attn_cache1), Some(&conv_cache1), 32)
+            .unwrap();
+
+        assert_eq!(out2.shape(), &[1, 10, 64]);
     }
 }
 

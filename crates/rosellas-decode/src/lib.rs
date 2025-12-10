@@ -12,6 +12,9 @@ pub use joint::JointNetwork;
 pub use prediction::{CacheStats, LstmState, LstmStreamCache, PredictionNetwork};
 pub use token::{DecodedToken, DecodingResult};
 
+/// Re-export for streaming
+pub type DecoderState = (mlx_rs::Array, mlx_rs::Array);
+
 use mlx_rs::Array;
 use rosellas_core::Result;
 

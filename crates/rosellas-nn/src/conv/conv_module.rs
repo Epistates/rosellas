@@ -109,6 +109,60 @@ impl ConvModule {
         Ok((a, b))
     }
 
+    /// Streaming forward pass with causal convolution.
+    ///
+    /// Uses cache to maintain state for the depthwise convolution.
+    /// The pointwise convolutions are stateless (kernel_size=1).
+    ///
+    /// # Arguments
+    /// * `x` - Input tensor [batch, seq, d_model]
+    /// * `conv_cache` - Optional cache from previous chunk [batch, d_model, kernel_size-1]
+    ///
+    /// # Returns
+    /// * Output tensor [batch, seq, d_model]
+    /// * Updated cache for next chunk
+    pub fn forward_streaming(
+        &mut self,
+        x: &Array,
+        conv_cache: Option<&Array>,
+    ) -> Result<(Array, Array)> {
+        // Input: [batch, seq, d_model] (NLC format)
+
+        // Pointwise expansion (stateless, kernel_size=1)
+        let x = self.pointwise1.forward(x)?;
+        // x shape: [batch, seq, 2*d_model]
+
+        // GLU: split in half along channel axis and apply gate
+        let x = self.glu(&x)?;
+        // x shape: [batch, seq, d_model]
+
+        // Depthwise conv with causal cache
+        let (x, new_cache) = self.depthwise.forward_causal(&x, conv_cache)?;
+        // x shape: [batch, seq, d_model]
+
+        // Batch norm (uses running_mean/var in eval mode)
+        let x = self.batch_norm.forward(&x)?;
+
+        // Swish activation
+        let x = nn::silu(&x)?;
+
+        // Pointwise projection (stateless)
+        let x = self.pointwise2.forward(&x)?;
+        // x shape: [batch, seq, d_model]
+
+        Ok((x, new_cache))
+    }
+
+    /// Get required cache size for streaming.
+    pub fn cache_size(&self) -> i32 {
+        self.depthwise.cache_size()
+    }
+
+    /// Get kernel size.
+    pub fn kernel_size(&self) -> i32 {
+        self.depthwise.kernel_size()
+    }
+
     pub fn load_weights(&mut self, weights: &WeightMap, prefix: &str) -> Result<()> {
         // Load pointwise conv1 (expansion): {prefix}.pointwise_conv1.weight/bias
         if let Some(w) = weights.get(&format!("{}.pointwise_conv1.weight", prefix)) {
@@ -146,5 +200,35 @@ impl ConvModule {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_conv_module_streaming() {
+        let mut conv = ConvModule::new(64, 31, 1, Dtype::Float32).unwrap();
+
+        // First chunk
+        let x1 = Array::ones::<f32>(&[1, 10, 64]).unwrap();
+        let (out1, cache1) = conv.forward_streaming(&x1, None).unwrap();
+
+        assert_eq!(out1.shape(), &[1, 10, 64]);
+        assert_eq!(cache1.shape(), &[1, 64, 30]); // kernel_size - 1
+
+        // Second chunk with cache
+        let x2 = Array::ones::<f32>(&[1, 10, 64]).unwrap();
+        let (out2, _cache2) = conv.forward_streaming(&x2, Some(&cache1)).unwrap();
+
+        assert_eq!(out2.shape(), &[1, 10, 64]);
+    }
+
+    #[test]
+    fn test_cache_size() {
+        let conv = ConvModule::new(512, 31, 1, Dtype::Float32).unwrap();
+        assert_eq!(conv.cache_size(), 30);
+        assert_eq!(conv.kernel_size(), 31);
     }
 }

@@ -1,5 +1,7 @@
+mod cache_streaming;
 mod inference;
 mod model;
+mod streaming;
 mod transcribe;
 
 // Re-export core types
@@ -25,6 +27,21 @@ pub use rosellas_stream::{StreamingConfig, StreamingContext, StreamingResult};
 pub use inference::{
     Decoder, DecodeResult, EncodeResult, Encoder, InferencePipeline, OutputResult,
     PhaseContext, PipelineMetrics, PrepareResult,
+};
+
+// Streaming session API
+pub use streaming::{SessionConfig, SessionUpdate, StreamingSession};
+
+// Cache-aware streaming API
+pub use cache_streaming::{
+    CacheStreamingConfig, CacheStreamingSession, CacheStreamingUpdate,
+    // Encoder-level cache streaming (NeMo-style)
+    EncoderCacheConfig, EncoderCacheStreamingSession,
+    // Sliding window batch streaming (processes windows like batch mode)
+    SlidingWindowConfig, SlidingWindowSession,
+    // Verified streaming (greedy + stable with timestamp-based frontier)
+    VerifiedStreamingConfig, VerifiedStreamingSession, VerifiedStreamingUpdate,
+    TimestampedToken,
 };
 
 // Main API

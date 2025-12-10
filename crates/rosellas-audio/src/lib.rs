@@ -2,12 +2,14 @@ mod decode;
 mod mel;
 mod mlx_mel;
 mod resample;
+mod streaming_mel;
 mod window;
 
 pub use decode::load_audio;
 pub use mel::{build_mel_filterbank, LogMelConfig, LogMelExtractor};
 pub use mlx_mel::MlxLogMelExtractor;
 pub use resample::resample;
+pub use streaming_mel::{AdaptiveNormalizer, StreamingMelExtractor};
 pub use window::WindowFunction;
 
 use mlx_rs::{Array, Dtype};

@@ -1,0 +1,371 @@
+//! Test comparing batch vs streaming transcription on the same audio file.
+//!
+//! This test helps identify differences between batch and streaming modes
+//! to debug streaming ASR issues.
+
+use std::path::PathBuf;
+use mlx_rs::Dtype;
+use rosellas::{Parakeet, TranscribeOptions, SlidingWindowConfig, VerifiedStreamingConfig};
+use rosellas_audio::{load_audio, StreamingMelExtractor};
+use rosellas_core::PreprocessConfig;
+
+/// Get path to test audio file
+fn test_audio_path() -> PathBuf {
+    PathBuf::from("/Users/nickpaterno/work/reference/nvidia/input.wav")
+}
+
+/// Simulate streaming by chunking audio and feeding to mel extractor
+fn simulate_streaming_mel(
+    audio: &[f32],
+    config: &PreprocessConfig,
+    chunk_size_samples: usize,
+) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
+    let mut extractor = StreamingMelExtractor::new(config)?;
+    let mut all_mel: Vec<f32> = Vec::new();
+
+    // Process in chunks
+    for chunk in audio.chunks(chunk_size_samples) {
+        if let Some(mel) = extractor.add_samples(chunk, Dtype::Float32)? {
+            // mel shape: [1, frames, n_mels]
+            let mel_data: Vec<f32> = mel.as_slice().to_vec();
+            all_mel.extend(mel_data);
+        }
+    }
+
+    // Flush remaining
+    if let Some(mel) = extractor.flush(Dtype::Float32)? {
+        let mel_data: Vec<f32> = mel.as_slice().to_vec();
+        all_mel.extend(mel_data);
+    }
+
+    Ok(all_mel)
+}
+
+#[test]
+fn test_batch_vs_streaming_mel() -> Result<(), Box<dyn std::error::Error>> {
+    let audio_path = test_audio_path();
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    // Config matching model
+    let config = PreprocessConfig {
+        sample_rate: 16000,
+        normalize: "per_feature".to_string(),
+        window_size: 0.025,
+        window_stride: 0.01,
+        window: "hann".to_string(),
+        features: 128,
+        n_fft: 512,
+        dither: 0.0,
+        pad_to: 0,
+        pad_value: 0.0,
+        preemph: Some(0.97),
+        mag_power: 2.0,
+    };
+
+    // Load audio
+    let audio = load_audio(&audio_path, config.sample_rate)?;
+    println!("Audio samples: {}", audio.len());
+    println!("Audio duration: {:.2}s", audio.len() as f32 / config.sample_rate as f32);
+
+    // Batch mel extraction
+    let batch_extractor = rosellas_audio::MlxLogMelExtractor::new(&config)?;
+    let batch_mel = batch_extractor.extract(&audio, Dtype::Float32)?;
+    let batch_mel_data: Vec<f32> = batch_mel.as_slice().to_vec();
+    println!("Batch mel shape: {:?}", batch_mel.shape());
+
+    // Streaming mel extraction (500ms chunks = 8000 samples at 16kHz)
+    let chunk_size = 8000;
+    let streaming_mel = simulate_streaming_mel(&audio, &config, chunk_size)?;
+    println!("Streaming mel total values: {}", streaming_mel.len());
+
+    // Compare statistics
+    let batch_mean: f32 = batch_mel_data.iter().sum::<f32>() / batch_mel_data.len() as f32;
+    let batch_min = batch_mel_data.iter().cloned().fold(f32::INFINITY, f32::min);
+    let batch_max = batch_mel_data.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+
+    let stream_mean: f32 = streaming_mel.iter().sum::<f32>() / streaming_mel.len() as f32;
+    let stream_min = streaming_mel.iter().cloned().fold(f32::INFINITY, f32::min);
+    let stream_max = streaming_mel.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+
+    println!("\n=== MEL COMPARISON ===");
+    println!("Batch:     mean={:.4}, min={:.4}, max={:.4}", batch_mean, batch_min, batch_max);
+    println!("Streaming: mean={:.4}, min={:.4}, max={:.4}", stream_mean, stream_min, stream_max);
+
+    // With adaptive per-bin normalization, streaming should now have mean≈0 like batch
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_batch_transcription() -> Result<(), Box<dyn std::error::Error>> {
+    let audio_path = test_audio_path();
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    println!("Loading model...");
+    let mut model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    println!("Transcribing with batch mode...");
+    let result = model.transcribe(&audio_path, TranscribeOptions::default())?;
+
+    println!("\n=== BATCH TRANSCRIPTION ===");
+    println!("{}", result.text());
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_streaming_transcription() -> Result<(), Box<dyn std::error::Error>> {
+    use rosellas::CacheStreamingConfig;
+
+    let audio_path = test_audio_path();
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    println!("Loading model...");
+    let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    // Create streaming session (mel-cache mode)
+    let streaming_config = CacheStreamingConfig::default();
+    let mut session = model.into_cache_stream(streaming_config)?;
+
+    // Load audio
+    let audio = load_audio(&audio_path, 16000)?;
+
+    // Process in 500ms chunks (8000 samples at 16kHz)
+    let chunk_size = 8000;
+    let mut all_text = String::new();
+
+    println!("\n=== STREAMING TRANSCRIPTION (MEL-CACHE) ===");
+    for (i, chunk) in audio.chunks(chunk_size).enumerate() {
+        let update = session.add_audio(chunk)?;
+        let text = &update.partial_text;
+        if !text.is_empty() {
+            print!("{}", text);
+            all_text = text.clone();
+        }
+        if i % 10 == 0 {
+            println!(" [chunk {}]", i);
+        }
+    }
+
+    // Finalize
+    let final_update = session.finalize()?;
+    all_text.push_str(&final_update.finalized_text);
+    println!("\n\nFinal: {}", all_text);
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_encoder_cache_streaming() -> Result<(), Box<dyn std::error::Error>> {
+    use rosellas::EncoderCacheConfig;
+
+    let audio_path = test_audio_path();
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    println!("Loading model...");
+    let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    // Create encoder-cache streaming session
+    let config = EncoderCacheConfig::default();
+    let mut session = model.into_encoder_cache_stream(config)?;
+
+    // Load audio
+    let audio = load_audio(&audio_path, 16000)?;
+
+    // Process in 500ms chunks (8000 samples at 16kHz)
+    let chunk_size = 8000;
+    let mut all_text = String::new();
+
+    println!("\n=== STREAMING TRANSCRIPTION (ENCODER-CACHE) ===");
+    for (i, chunk) in audio.chunks(chunk_size).enumerate() {
+        let update = session.add_audio(chunk)?;
+        let text = &update.partial_text;
+        if !text.is_empty() {
+            print!("{}", text);
+            all_text = text.clone();
+        }
+        if i % 10 == 0 {
+            println!(" [chunk {}]", i);
+        }
+    }
+
+    // Finalize
+    let final_update = session.finalize()?;
+    all_text.push_str(&final_update.finalized_text);
+    println!("\n\nFinal: {}", all_text);
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_sliding_window_streaming() -> Result<(), Box<dyn std::error::Error>> {
+    let audio_path = test_audio_path();
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    println!("Loading model...");
+    let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    // Create sliding window session
+    let config = SlidingWindowConfig::default();
+    let mut session = model.into_sliding_window(config)?;
+
+    // Load audio
+    let audio = load_audio(&audio_path, 16000)?;
+
+    // Process in 500ms chunks (8000 samples at 16kHz)
+    let chunk_size = 8000;
+    let mut all_text = String::new();
+
+    println!("\n=== SLIDING WINDOW STREAMING ===");
+    for (i, chunk) in audio.chunks(chunk_size).enumerate() {
+        let update = session.add_audio(chunk)?;
+        let text = &update.partial_text;
+        if !text.is_empty() {
+            print!("{}", text);
+            all_text.push_str(text);
+        }
+        if i % 10 == 0 {
+            println!(" [chunk {}]", i);
+        }
+    }
+
+    // Finalize
+    let final_update = session.finalize()?;
+    println!("\n\nFinal: {}", final_update.finalized_text);
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_verified_streaming() -> Result<(), Box<dyn std::error::Error>> {
+    let audio_path = test_audio_path();
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    println!("Loading model...");
+    let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    // Create verified streaming session
+    let config = VerifiedStreamingConfig::default();
+    let mut session = model.into_verified_stream(config)?;
+
+    // Load audio
+    let audio = load_audio(&audio_path, 16000)?;
+
+    // Process in 500ms chunks (8000 samples at 16kHz)
+    let chunk_size = 8000;
+
+    println!("\n=== VERIFIED STREAMING ===");
+    println!("Greedy: 5s window, ~500ms updates (tentative)");
+    println!("Stable: every ~5s (verified, advances frontier)");
+    println!();
+
+    for (i, chunk) in audio.chunks(chunk_size).enumerate() {
+        let update = session.add_audio(chunk)?;
+
+        // Show verified text in brackets, tentative after
+        if !update.text.is_empty() {
+            let verified_len = update.verified_text.len();
+            if verified_len > 0 {
+                print!("\r[{}] ", update.verified_text);
+            }
+            // Show tentative portion differently
+            let tentative = &update.text[verified_len..];
+            if !tentative.is_empty() {
+                print!("~{}~", tentative);
+            }
+            print!(" (frontier: {}ms)", update.frontier_ms);
+            std::io::Write::flush(&mut std::io::stdout())?;
+        }
+
+        if i % 10 == 0 && i > 0 {
+            println!(" [chunk {}]", i);
+        }
+    }
+
+    // Finalize
+    let final_update = session.finalize()?;
+    println!("\n\nFinal verified: {}", final_update.verified_text);
+    println!("Final full: {}", final_update.text);
+    println!("Final frontier: {}ms", final_update.frontier_ms);
+
+    // Print timestamps for comparison with batch
+    println!("\n=== STREAMING TIMESTAMPS ===");
+    for token in &final_update.verified {
+        println!("{:>6}ms - {:>6}ms: {}", token.abs_start_ms, token.abs_end_ms, token.text);
+    }
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_verified_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
+    // Test on two.wav to compare timestamps with batch
+    let audio_path = std::path::PathBuf::from("/Users/nickpaterno/work/reference/nvidia/two.wav");
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    println!("Loading model...");
+    let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    let config = VerifiedStreamingConfig::default();
+    let mut session = model.into_verified_stream(config)?;
+
+    let audio = load_audio(&audio_path, 16000)?;
+    println!("Audio: {:.1}s", audio.len() as f32 / 16000.0);
+
+    // Process in 500ms chunks
+    for chunk in audio.chunks(8000) {
+        let _ = session.add_audio(chunk)?;
+    }
+
+    let final_update = session.finalize()?;
+
+    println!("\n=== STREAMING OUTPUT (two.wav) ===");
+    println!("Text: {}", final_update.verified_text);
+    println!("\nTimestamps:");
+    for token in &final_update.verified {
+        if !token.text.chars().all(|c| c == '.' || c == '▁') {
+            println!("{:>6}ms - {:>6}ms: {:?}", token.abs_start_ms, token.abs_end_ms, token.text);
+        }
+    }
+
+    Ok(())
+}
