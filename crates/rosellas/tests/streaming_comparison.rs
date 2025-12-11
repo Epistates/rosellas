@@ -1026,3 +1026,323 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
+
+/// Snapshot of streaming state at a point in time
+#[derive(Debug, Clone)]
+struct StreamingSnapshot {
+    chunk_idx: usize,
+    time_s: f32,
+    in_utterance: bool,
+    vad_event: String,
+    tentative_text: String,
+    tentative_count: usize,
+    verified_text: String,
+    verified_count: usize,
+    frontier_ms: u32,
+    latency_ms: f32,
+}
+
+/// Analysis results for live streaming quality
+#[derive(Debug, Default)]
+struct LiveStreamingAnalysis {
+    total_chunks: usize,
+    chunks_with_content: usize,
+    chunks_during_speech: usize,
+    chunks_during_speech_with_content: usize,
+
+    // Content stability
+    content_disappeared_count: usize,  // Text present then gone
+    content_regression_examples: Vec<(usize, String, String)>,  // (chunk, before, after)
+
+    // Coverage gaps
+    gap_chunks: Vec<usize>,  // Chunks during speech with no content
+    max_gap_duration_ms: u32,
+
+    // Latency tracking
+    first_content_chunk: Option<usize>,
+    first_speech_chunk: Option<usize>,
+
+    // Convergence
+    tentative_changes: usize,  // How often tentative text changed
+    total_tentative_chars_changed: usize,
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_live_streaming_quality() -> Result<(), Box<dyn std::error::Error>> {
+    //! Comprehensive test of LIVE streaming output quality.
+    //! This tests what users actually see during real-time transcription,
+    //! NOT the final batch verification pass.
+
+    let audio_path = std::path::PathBuf::from("/Users/nickpaterno/work/reference/nvidia/two.wav");
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    println!("Loading model...");
+    let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    let config = VerifiedStreamingConfig::default();
+    let mut session = model.into_verified_stream(config)?;
+
+    let audio = load_audio(&audio_path, 16000)?;
+    let total_duration_s = audio.len() as f32 / 16000.0;
+    println!("Audio: {:.1}s ({} samples)", total_duration_s, audio.len());
+
+    println!("\n{}", "=".repeat(70));
+    println!("=== LIVE STREAMING QUALITY TEST ===");
+    println!("{}\n", "=".repeat(70));
+
+    // Collect snapshots from each chunk
+    let mut snapshots: Vec<StreamingSnapshot> = Vec::new();
+
+    // Process in 500ms chunks (8000 samples at 16kHz) - simulating real-time
+    for (chunk_idx, chunk) in audio.chunks(8000).enumerate() {
+        let update = session.add_audio(chunk)?;
+        let time_s = (chunk_idx + 1) as f32 * 0.5;
+
+        let vad_event = match update.vad_event {
+            rosellas::VadEvent::SpeechStart => "START",
+            rosellas::VadEvent::Speaking { .. } => "SPEAKING",
+            rosellas::VadEvent::SpeechEnd => "END",
+            rosellas::VadEvent::Silent => "SILENT",
+        };
+
+        let tentative_text: String = update.tentative.iter()
+            .map(|t| t.text.replace('▁', " "))
+            .collect::<String>()
+            .trim()
+            .to_string();
+
+        let verified_text: String = update.verified.iter()
+            .map(|t| t.text.replace('▁', " "))
+            .collect::<String>()
+            .trim()
+            .to_string();
+
+        snapshots.push(StreamingSnapshot {
+            chunk_idx,
+            time_s,
+            in_utterance: update.in_utterance,
+            vad_event: vad_event.to_string(),
+            tentative_text,
+            tentative_count: update.tentative.len(),
+            verified_text,
+            verified_count: update.verified.len(),
+            frontier_ms: update.frontier_ms,
+            latency_ms: update.latency_ms,
+        });
+    }
+
+    // Analyze the snapshots
+    let analysis = analyze_live_streaming(&snapshots);
+
+    // Get final batch output for comparison
+    let final_update = session.finalize()?;
+    let final_text = final_update.verified_text.clone();
+
+    // Print detailed chunk-by-chunk log
+    println!("=== CHUNK-BY-CHUNK LIVE OUTPUT ===\n");
+    for snap in &snapshots {
+        let content = if !snap.tentative_text.is_empty() {
+            &snap.tentative_text
+        } else if !snap.verified_text.is_empty() {
+            &snap.verified_text
+        } else {
+            "(empty)"
+        };
+
+        let truncated = if content.len() > 60 {
+            format!("{}...", &content[..60])
+        } else {
+            content.to_string()
+        };
+
+        let marker = if snap.in_utterance && content == "(empty)" {
+            " ⚠️ GAP"
+        } else {
+            ""
+        };
+
+        println!("[{:>5.1}s] {:>8} | tent={:<3} ver={:<3} | {}{}",
+            snap.time_s,
+            snap.vad_event,
+            snap.tentative_count,
+            snap.verified_count,
+            truncated,
+            marker
+        );
+    }
+
+    // Print analysis summary
+    println!("\n{}", "=".repeat(70));
+    println!("=== LIVE STREAMING ANALYSIS ===");
+    println!("{}\n", "=".repeat(70));
+
+    println!("Coverage:");
+    println!("  Total chunks: {}", analysis.total_chunks);
+    println!("  Chunks with content: {} ({:.1}%)",
+        analysis.chunks_with_content,
+        100.0 * analysis.chunks_with_content as f32 / analysis.total_chunks as f32);
+    println!("  Chunks during speech: {}", analysis.chunks_during_speech);
+    println!("  Chunks during speech with content: {} ({:.1}%)",
+        analysis.chunks_during_speech_with_content,
+        if analysis.chunks_during_speech > 0 {
+            100.0 * analysis.chunks_during_speech_with_content as f32 / analysis.chunks_during_speech as f32
+        } else { 0.0 });
+
+    println!("\nStability:");
+    println!("  Content disappeared: {} times", analysis.content_disappeared_count);
+    if !analysis.content_regression_examples.is_empty() {
+        println!("  Regression examples:");
+        for (chunk, before, after) in &analysis.content_regression_examples {
+            println!("    Chunk {}: '{}' -> '{}'", chunk,
+                if before.len() > 30 { format!("{}...", &before[..30]) } else { before.clone() },
+                if after.len() > 30 { format!("{}...", &after[..30]) } else { after.clone() });
+        }
+    }
+
+    println!("\nGaps:");
+    println!("  Gap chunks (speech but no content): {:?}", analysis.gap_chunks);
+    println!("  Max gap duration: {}ms", analysis.max_gap_duration_ms);
+
+    println!("\nLatency:");
+    if let (Some(first_speech), Some(first_content)) = (analysis.first_speech_chunk, analysis.first_content_chunk) {
+        let latency_chunks = first_content as i32 - first_speech as i32;
+        println!("  First speech at chunk {}, first content at chunk {}", first_speech, first_content);
+        println!("  Content latency: {} chunks ({:.0}ms)", latency_chunks, latency_chunks as f32 * 500.0);
+    }
+
+    println!("\nConvergence:");
+    println!("  Tentative text changes: {}", analysis.tentative_changes);
+    println!("  Total chars changed: {}", analysis.total_tentative_chars_changed);
+
+    // Compare live output to final batch
+    println!("\n{}", "=".repeat(70));
+    println!("=== LIVE vs FINAL COMPARISON ===");
+    println!("{}\n", "=".repeat(70));
+
+    // Get the last non-empty live output
+    let last_live_content: String = snapshots.iter()
+        .rev()
+        .find(|s| !s.tentative_text.is_empty() || !s.verified_text.is_empty())
+        .map(|s| if !s.tentative_text.is_empty() { &s.tentative_text } else { &s.verified_text })
+        .cloned()
+        .unwrap_or_default();
+
+    println!("Last live output: {}", last_live_content);
+    println!("Final batch output: {}", final_text);
+    println!("Match: {}", last_live_content == final_text);
+
+    // Quality score
+    let coverage_score = if analysis.chunks_during_speech > 0 {
+        analysis.chunks_during_speech_with_content as f32 / analysis.chunks_during_speech as f32
+    } else { 1.0 };
+    let stability_score = 1.0 - (analysis.content_disappeared_count as f32 / analysis.total_chunks.max(1) as f32).min(1.0);
+    let gap_score = 1.0 - (analysis.gap_chunks.len() as f32 / analysis.chunks_during_speech.max(1) as f32).min(1.0);
+
+    let overall_score = (coverage_score + stability_score + gap_score) / 3.0;
+
+    println!("\n{}", "=".repeat(70));
+    println!("=== QUALITY SCORES ===");
+    println!("{}\n", "=".repeat(70));
+    println!("  Coverage score:  {:.1}%", coverage_score * 100.0);
+    println!("  Stability score: {:.1}%", stability_score * 100.0);
+    println!("  Gap-free score:  {:.1}%", gap_score * 100.0);
+    println!("  ─────────────────────");
+    println!("  OVERALL SCORE:   {:.1}%", overall_score * 100.0);
+
+    // Assert minimum quality thresholds
+    assert!(coverage_score >= 0.5, "Coverage too low: {:.1}%", coverage_score * 100.0);
+    assert!(stability_score >= 0.8, "Too many content regressions: {}", analysis.content_disappeared_count);
+    assert!(gap_score >= 0.5, "Too many gaps during speech");
+
+    Ok(())
+}
+
+fn analyze_live_streaming(snapshots: &[StreamingSnapshot]) -> LiveStreamingAnalysis {
+    let mut analysis = LiveStreamingAnalysis::default();
+    analysis.total_chunks = snapshots.len();
+
+    let mut prev_content = String::new();
+    let mut prev_had_content = false;
+    let mut in_gap = false;
+    let mut gap_start_ms: u32 = 0;
+
+    for (i, snap) in snapshots.iter().enumerate() {
+        let current_content = if !snap.tentative_text.is_empty() {
+            snap.tentative_text.clone()
+        } else {
+            snap.verified_text.clone()
+        };
+        let has_content = !current_content.is_empty();
+
+        // Track content presence
+        if has_content {
+            analysis.chunks_with_content += 1;
+            if analysis.first_content_chunk.is_none() {
+                analysis.first_content_chunk = Some(i);
+            }
+        }
+
+        // Track speech chunks
+        if snap.in_utterance {
+            analysis.chunks_during_speech += 1;
+            if analysis.first_speech_chunk.is_none() {
+                analysis.first_speech_chunk = Some(i);
+            }
+
+            if has_content {
+                analysis.chunks_during_speech_with_content += 1;
+            } else {
+                analysis.gap_chunks.push(i);
+                if !in_gap {
+                    in_gap = true;
+                    gap_start_ms = (snap.time_s * 1000.0) as u32;
+                }
+            }
+        }
+
+        // Track gap duration
+        if in_gap && (has_content || !snap.in_utterance) {
+            let gap_end_ms = (snap.time_s * 1000.0) as u32;
+            let gap_duration = gap_end_ms - gap_start_ms;
+            if gap_duration > analysis.max_gap_duration_ms {
+                analysis.max_gap_duration_ms = gap_duration;
+            }
+            in_gap = false;
+        }
+
+        // Track content disappearing (regression)
+        if prev_had_content && !has_content && snap.in_utterance {
+            analysis.content_disappeared_count += 1;
+            if analysis.content_regression_examples.len() < 5 {
+                analysis.content_regression_examples.push((i, prev_content.clone(), current_content.clone()));
+            }
+        }
+
+        // Track tentative changes
+        if current_content != prev_content && has_content {
+            analysis.tentative_changes += 1;
+            // Calculate chars changed (simple diff)
+            let chars_changed = if prev_content.is_empty() {
+                current_content.len()
+            } else {
+                // Count chars that differ
+                let common_prefix = prev_content.chars().zip(current_content.chars())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                (prev_content.len() - common_prefix) + (current_content.len() - common_prefix)
+            };
+            analysis.total_tentative_chars_changed += chars_changed;
+        }
+
+        prev_content = current_content;
+        prev_had_content = has_content;
+    }
+
+    analysis
+}

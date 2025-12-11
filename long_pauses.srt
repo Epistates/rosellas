@@ -1,0 +1,20 @@
+1
+00:00:00,320 --> 00:00:05,600
+Okay, I'm testing a sentence.
+
+2
+00:00:05,600 --> 00:00:09,999
+This was just after a long pause.
+
+3
+00:00:10,000 --> 00:00:15,759
+And this was just after another long pause.
+
+4
+00:00:15,759 --> 00:00:30,080
+I'm pausing one final time and I'm ending this recording now.
+
+5
+00:00:30,080 --> 00:00:36,800
+Just kidding, this is when I'm ending the recording after a really long extra pause.
+
