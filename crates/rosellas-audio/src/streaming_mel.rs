@@ -241,6 +241,7 @@ pub struct StreamingMelExtractor {
     n_fft: usize,
     hop_length: usize,
     win_length: usize,
+    #[allow(dead_code)]
     n_mels: usize,
     preemph: Option<f32>,
     mag_power: f32,

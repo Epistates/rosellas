@@ -218,8 +218,8 @@ impl TdtDecoder {
         while frame < seq_len {
             let enc_frame = encoder_output.index((.., frame..frame + 1, ..));
 
-            // Prediction network forward with current state
-            let (pred_out, new_state) = self.prediction.forward(last_token, current_state)?;
+            // Prediction network forward with current state (clone to preserve for next iteration)
+            let (pred_out, new_state) = self.prediction.forward(last_token, current_state.clone())?;
 
             let logits = self.joint.forward(&enc_frame, &pred_out)?;
 
@@ -247,10 +247,9 @@ impl TdtDecoder {
                 ));
                 last_token = Some(pred_token);
                 current_state = Some(new_state);
-            } else {
-                // Blank: update state but don't emit token
-                current_state = Some(new_state);
             }
+            // Note: Don't update state on blank - prediction network models token sequence,
+            // blank means no token emitted so LM state shouldn't advance
 
             if duration == 0 {
                 symbols_at_frame += 1;

@@ -3,6 +3,8 @@ mod mel;
 mod mlx_mel;
 mod resample;
 mod streaming_mel;
+#[cfg(feature = "vad")]
+pub mod vad;
 mod window;
 
 pub use decode::load_audio;
@@ -10,6 +12,8 @@ pub use mel::{build_mel_filterbank, LogMelConfig, LogMelExtractor};
 pub use mlx_mel::MlxLogMelExtractor;
 pub use resample::resample;
 pub use streaming_mel::{AdaptiveNormalizer, StreamingMelExtractor};
+#[cfg(feature = "vad")]
+pub use vad::{VadConfig, VadEvent, VadProcessor, VadState};
 pub use window::WindowFunction;
 
 use mlx_rs::{Array, Dtype};

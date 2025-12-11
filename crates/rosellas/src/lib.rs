@@ -14,6 +14,10 @@ pub use rosellas_core::{
 // Re-export audio types
 pub use rosellas_audio::{load_audio, LogMelConfig, LogMelExtractor};
 
+// Re-export VAD types (when feature enabled)
+#[cfg(feature = "vad")]
+pub use rosellas_audio::{VadConfig, VadEvent, VadProcessor, VadState};
+
 // Re-export alignment types
 pub use rosellas_align::{
     AlignedResult, AlignedSentence, AlignedToken, DeltaTracker, Format, Formatter, SentenceConfig,
@@ -41,7 +45,7 @@ pub use cache_streaming::{
     SlidingWindowConfig, SlidingWindowSession,
     // Verified streaming (greedy + stable with timestamp-based frontier)
     VerifiedStreamingConfig, VerifiedStreamingSession, VerifiedStreamingUpdate,
-    TimestampedToken,
+    TimestampedToken, TokenSource, TokenRevision, SessionStats,
 };
 
 // Main API

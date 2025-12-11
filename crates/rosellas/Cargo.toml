@@ -7,6 +7,10 @@ description = "High-performance ASR for Apple Silicon, built on MLX"
 keywords = ["asr", "speech-recognition", "mlx", "apple-silicon", "transcription"]
 categories = ["multimedia::audio", "science"]
 
+[features]
+default = ["vad"]
+vad = ["rosellas-audio/vad"]
+
 [dependencies]
 rosellas-core.workspace = true
 rosellas-audio.workspace = true

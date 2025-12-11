@@ -16,18 +16,20 @@ use crate::cache_streaming::{
     SlidingWindowConfig, SlidingWindowSession,
     VerifiedStreamingConfig, VerifiedStreamingSession,
 };
-use crate::inference::{Decoder, Encoder, PipelineMetrics};
+use crate::inference::PipelineMetrics;
 use crate::streaming::{SessionConfig, StreamingSession};
 use crate::{TranscribeOptions, Transcription};
 
 /// Main Parakeet model
+///
+/// This struct holds the loaded model weights and can create streaming sessions.
+/// Use `clone()` to create a copy that can be used to create additional sessions
+/// without reloading from disk.
 pub struct Parakeet {
     config: ModelConfig,
     encoder: ConformerEncoder,
     decoder: DecoderVariant,
-    #[allow(dead_code)]
     weights: WeightMap,
-    #[allow(dead_code)]
     dtype: Dtype,
     model_id: String,
 }
@@ -36,6 +38,63 @@ enum DecoderVariant {
     Tdt(TdtDecoder),
     Rnnt(RnntDecoder),
     Ctc(CtcDecoder),
+}
+
+impl Clone for Parakeet {
+    /// Clone the model by rebuilding encoder/decoder from stored weights.
+    ///
+    /// This is useful for creating multiple streaming sessions from the same
+    /// loaded model without reloading from disk (~3-5 seconds saved).
+    ///
+    /// Note: This rebuilds the neural network components from the cached weights,
+    /// which takes ~50-100ms but avoids disk I/O and model fetching.
+    fn clone(&self) -> Self {
+        // Rebuild encoder from cached weights
+        let mut encoder = ConformerEncoder::new(self.config.encoder.clone(), self.dtype)
+            .expect("Failed to create encoder during clone");
+        encoder.load_weights(&self.weights, "encoder")
+            .expect("Failed to load encoder weights during clone");
+
+        // Rebuild decoder from cached weights
+        let kind = self.config.model_kind();
+        let decoder = match kind {
+            ModelKind::Tdt | ModelKind::TdtCtc => {
+                let mut dec = TdtDecoder::new(
+                    &self.config.decoder,
+                    &self.config.joint,
+                    &self.config.model_defaults,
+                    self.dtype,
+                ).expect("Failed to create TDT decoder during clone");
+                dec.load_weights(&self.weights, "decoder")
+                    .expect("Failed to load decoder weights during clone");
+                DecoderVariant::Tdt(dec)
+            }
+            ModelKind::Rnnt => {
+                let mut dec = RnntDecoder::new(&self.config.decoder, &self.config.joint, self.dtype)
+                    .expect("Failed to create RNNT decoder during clone");
+                dec.load_weights(&self.weights, "decoder")
+                    .expect("Failed to load decoder weights during clone");
+                DecoderVariant::Rnnt(dec)
+            }
+            ModelKind::Ctc => {
+                let dec = CtcDecoder::new(
+                    self.config.encoder.d_model,
+                    self.config.decoder.vocab_size,
+                    self.dtype,
+                ).expect("Failed to create CTC decoder during clone");
+                DecoderVariant::Ctc(dec)
+            }
+        };
+
+        Self {
+            config: self.config.clone(),
+            encoder,
+            decoder,
+            weights: self.weights.clone(),
+            dtype: self.dtype,
+            model_id: self.model_id.clone(),
+        }
+    }
 }
 
 impl Parakeet {
@@ -197,7 +256,17 @@ impl Parakeet {
         )
     }
 
+    /// Create a cache-aware streaming session without consuming the model.
+    ///
+    /// This clones the model internally, allowing you to create multiple sessions.
+    pub fn cache_stream(&self, config: CacheStreamingConfig) -> Result<CacheStreamingSession> {
+        self.clone().into_cache_stream(config)
+    }
+
     /// Convert this model into a cache-aware streaming session.
+    ///
+    /// This consumes the model. Use `cache_stream()` if you need to create
+    /// multiple sessions from the same model.
     ///
     /// This uses mel context caching to provide better accuracy than
     /// basic streaming by including past audio context with each chunk.
@@ -245,7 +314,17 @@ impl Parakeet {
         )
     }
 
+    /// Create an encoder-cache streaming session without consuming the model.
+    ///
+    /// This clones the model internally, allowing you to create multiple sessions.
+    pub fn encoder_cache_stream(&self, config: EncoderCacheConfig) -> Result<EncoderCacheStreamingSession> {
+        self.clone().into_encoder_cache_stream(config)
+    }
+
     /// Convert this model into an encoder-cache streaming session.
+    ///
+    /// This consumes the model. Use `encoder_cache_stream()` if you need to create
+    /// multiple sessions from the same model.
     ///
     /// This uses encoder-level caching (NeMo-style) for efficient streaming.
     /// Per-layer attention K/V and conv states are cached, avoiding the
@@ -351,7 +430,33 @@ impl Parakeet {
         )
     }
 
+    /// Create a verified streaming session without consuming the model.
+    ///
+    /// This clones the model internally, allowing you to create multiple sessions
+    /// from the same loaded model. Useful for TUI applications with stop/start cycles.
+    ///
+    /// # Example
+    ///
+    /// ```ignore
+    /// let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+    ///     .bf16()
+    ///     .build()?;
+    ///
+    /// // Create first session
+    /// let mut session1 = model.verified_stream(VerifiedStreamingConfig::default())?;
+    /// // ... use session1 ...
+    ///
+    /// // Create another session from the same model (no disk I/O)
+    /// let mut session2 = model.verified_stream(VerifiedStreamingConfig::default())?;
+    /// ```
+    pub fn verified_stream(&self, config: VerifiedStreamingConfig) -> Result<VerifiedStreamingSession> {
+        self.clone().into_verified_stream(config)
+    }
+
     /// Convert to verified streaming session (greedy + stable with timestamps).
+    ///
+    /// This consumes the model. Use `verified_stream()` if you need to create
+    /// multiple sessions from the same model.
     ///
     /// This mode provides:
     /// - Fast greedy output (5s window, updated every 500ms) - tentative
@@ -406,35 +511,7 @@ impl Parakeet {
     }
 }
 
-// =============================================================================
-// Trait Implementations for Pipeline Integration
-// =============================================================================
-
-/// Wrapper to implement Encoder trait for ConformerEncoder
-#[allow(dead_code)]
-struct EncoderWrapper<'a>(&'a mut ConformerEncoder);
-
-impl Encoder for EncoderWrapper<'_> {
-    fn forward(&mut self, features: &Array) -> Result<(Array, Array)> {
-        self.0.forward(features, None)
-    }
-}
-
-/// Wrapper to implement Decoder trait for DecoderVariant
-#[allow(dead_code)]
-struct DecoderWrapper<'a>(&'a mut DecoderVariant);
-
-impl Decoder for DecoderWrapper<'_> {
-    fn decode(&mut self, encoder_out: &Array) -> Result<DecodingResult> {
-        match self.0 {
-            DecoderVariant::Tdt(dec) => dec.decode(encoder_out),
-            DecoderVariant::Rnnt(dec) => dec.decode(encoder_out),
-            DecoderVariant::Ctc(dec) => dec.decode(encoder_out),
-        }
-    }
-}
-
-/// Builder for Parakeet model
+/// Builder for Rosellas model
 pub struct ParakeetBuilder {
     model_id: String,
     cache_dir: Option<PathBuf>,
