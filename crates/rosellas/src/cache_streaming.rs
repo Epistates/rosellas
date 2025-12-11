@@ -27,9 +27,7 @@
 
 use mlx_rs::{ops, ops::indexing::IndexOp, Array, Dtype};
 use rosellas_align::AlignedToken;
-use rosellas_audio::StreamingMelExtractor;
-#[cfg(feature = "vad")]
-use rosellas_audio::{VadConfig, VadEvent, VadProcessor};
+use rosellas_audio::{StreamingMelExtractor, VadConfig, VadEvent, VadProcessor};
 use rosellas_core::{ModelConfig, Result};
 use rosellas_decode::{DecodedToken, TdtDecoder};
 use rosellas_nn::{ConformerEncoder, EncoderStreamingState, StreamingConfig};
@@ -1142,100 +1140,120 @@ impl TimestampedToken {
     }
 }
 
-/// Configuration for verified streaming.
+/// Configuration for verified streaming with VAD-driven segmentation.
 ///
-/// Uses natural speech boundaries (silence, sentence endings) for segmentation
-/// rather than arbitrary timing intervals. Full rescans provide highest accuracy.
+/// Uses Voice Activity Detection (VAD) for natural speech boundary detection.
+/// SpeechEnd events trigger stable processing and rescans at natural utterance
+/// boundaries. Greedy updates are skipped during silence to prevent hallucinations.
 #[derive(Debug, Clone)]
 pub struct VerifiedStreamingConfig {
-    /// Greedy window size in milliseconds (default: 10000ms)
+    // =========================================================================
+    // VAD configuration
+    // =========================================================================
+
+    /// Voice Activity Detection configuration.
+    /// VAD events drive all segmentation decisions:
+    /// - SpeechStart → begin utterance tracking
+    /// - Speaking → run greedy updates
+    /// - SpeechEnd → trigger stable/rescan
+    /// - Silent → skip greedy (prevents hallucinations)
+    pub vad: VadConfig,
+
+    // =========================================================================
+    // Greedy (live preview) settings
+    // =========================================================================
+
+    /// Greedy window size in milliseconds (default: 10000ms).
     /// Larger window = more context = better accuracy.
     pub greedy_window_ms: u32,
-    /// Greedy update interval in milliseconds (default: 500ms)
+
+    /// Greedy update interval in milliseconds (default: 500ms).
     pub greedy_interval_ms: u32,
-    /// Minimum audio for stable processing in milliseconds (default: 1000ms)
+
+    /// Skip greedy processing during confirmed silence (default: true).
+    /// Prevents hallucinations from background noise.
+    pub skip_greedy_in_silence: bool,
+
+    // =========================================================================
+    // Speech boundary triggers
+    // =========================================================================
+
+    /// Process stable immediately on SpeechEnd (default: true).
+    /// Natural segmentation at speech boundaries.
+    pub stable_on_speech_end: bool,
+
+    /// Trigger full rescan on SpeechEnd if enough audio (default: true).
+    /// Provides highest accuracy at natural utterance boundaries.
+    pub rescan_on_speech_end: bool,
+
+    /// Minimum audio for stable processing in milliseconds (default: 500ms).
+    /// Prevents processing very short utterances.
     pub min_stable_audio_ms: u32,
-    /// Silence duration to trigger stable processing (default: 500ms)
-    /// Stable runs when speaker pauses, letting natural boundaries segment.
-    pub silence_trigger_ms: u32,
-    /// Silence threshold (RMS) - below this is considered silence (default: 0.01)
-    pub silence_threshold: f32,
-    /// Maximum audio to accumulate before forcing stable (default: 30000ms)
+
+    // =========================================================================
+    // Safety limits
+    // =========================================================================
+
+    /// Maximum audio to accumulate before forcing stable (default: 45000ms).
+    /// Safety limit to prevent unbounded memory growth during long speech.
     pub max_accumulate_ms: u32,
-    /// Long silence duration to trigger full rescan (default: 2000ms)
-    /// When speaker stops for this long, do full rescan for best accuracy.
-    pub long_silence_ms: u32,
-    /// Periodic rescan interval in milliseconds (default: 30000ms)
-    /// Full rescan every N ms for accumulated error correction.
+
+    /// Periodic rescan interval in milliseconds (default: 120000ms).
+    /// Safety rescan every N ms for accumulated error correction.
+    /// Can be long since SpeechEnd naturally triggers rescans.
     pub rescan_interval_ms: u32,
-    /// Voice Activity Detection configuration (optional).
-    /// When enabled, VAD filters out silence to prevent hallucinations
-    /// and provides speech start/end events.
-    #[cfg(feature = "vad")]
-    pub vad: Option<VadConfig>,
 }
 
 impl Default for VerifiedStreamingConfig {
     fn default() -> Self {
         Self {
-            greedy_window_ms: 10000,     // 10s window for better context
+            vad: VadConfig::default(),
+            greedy_window_ms: 10000,
             greedy_interval_ms: 500,
-            min_stable_audio_ms: 1000,
-            silence_trigger_ms: 500,
-            silence_threshold: 0.01,
-            max_accumulate_ms: 30000,
-            long_silence_ms: 2000,       // 2s silence triggers rescan
-            rescan_interval_ms: 30000,   // Rescan every 30s
-            #[cfg(feature = "vad")]
-            vad: None,                   // VAD disabled by default
+            skip_greedy_in_silence: true,
+            stable_on_speech_end: true,
+            rescan_on_speech_end: true,
+            min_stable_audio_ms: 500,
+            max_accumulate_ms: 45000,
+            rescan_interval_ms: 120000,  // 2 min - SpeechEnd handles most rescans
         }
     }
 }
 
 impl VerifiedStreamingConfig {
-    /// Lower latency with faster updates.
+    /// Lower latency with faster updates and more sensitive VAD.
     pub fn low_latency() -> Self {
         Self {
-            greedy_window_ms: 5000,      // 5s window
+            vad: VadConfig::sensitive(),
+            greedy_window_ms: 5000,
             greedy_interval_ms: 300,
-            min_stable_audio_ms: 500,
-            silence_trigger_ms: 300,
-            silence_threshold: 0.01,
-            max_accumulate_ms: 20000,
-            long_silence_ms: 1500,       // 1.5s for rescan
-            rescan_interval_ms: 20000,   // Rescan every 20s
-            #[cfg(feature = "vad")]
-            vad: None,
+            skip_greedy_in_silence: true,
+            stable_on_speech_end: true,
+            rescan_on_speech_end: true,
+            min_stable_audio_ms: 300,
+            max_accumulate_ms: 30000,
+            rescan_interval_ms: 90000,
         }
     }
 
-    /// Higher accuracy with longer context.
+    /// Higher accuracy with longer context and more aggressive VAD filtering.
     pub fn high_accuracy() -> Self {
         Self {
-            greedy_window_ms: 15000,     // 15s window
+            vad: VadConfig::aggressive(),
+            greedy_window_ms: 15000,
             greedy_interval_ms: 500,
-            min_stable_audio_ms: 2000,
-            silence_trigger_ms: 800,
-            silence_threshold: 0.01,
+            skip_greedy_in_silence: true,
+            stable_on_speech_end: true,
+            rescan_on_speech_end: true,
+            min_stable_audio_ms: 1000,
             max_accumulate_ms: 60000,
-            long_silence_ms: 2500,       // 2.5s for rescan
-            rescan_interval_ms: 45000,   // Rescan every 45s
-            #[cfg(feature = "vad")]
-            vad: None,
+            rescan_interval_ms: 180000,  // 3 min
         }
     }
 
-    /// Enable VAD with the given configuration.
-    #[cfg(feature = "vad")]
+    /// Custom VAD configuration.
     pub fn with_vad(mut self, vad_config: VadConfig) -> Self {
-        self.vad = Some(vad_config);
-        self
-    }
-
-    /// Enable VAD with default settings.
-    #[cfg(feature = "vad")]
-    pub fn with_default_vad(mut self) -> Self {
-        self.vad = Some(VadConfig::default());
+        self.vad = vad_config;
         self
     }
 }
@@ -1257,13 +1275,29 @@ pub struct VerifiedStreamingUpdate {
     pub frontier_ms: u32,
     /// Processing latency for this update
     pub latency_ms: f32,
-    /// Voice Activity Detection event (if VAD enabled).
-    /// Indicates whether speech was detected in this audio chunk.
-    #[cfg(feature = "vad")]
-    pub vad_event: Option<VadEvent>,
+    /// Voice Activity Detection event.
+    /// Indicates speech state for this audio chunk.
+    pub vad_event: VadEvent,
+    /// Whether currently in an utterance (between SpeechStart and SpeechEnd)
+    pub in_utterance: bool,
 }
 
-/// Verified streaming session with greedy preview and stable verification.
+/// Verified streaming session with VAD-driven segmentation.
+///
+/// Uses Voice Activity Detection events (SpeechStart/SpeechEnd) for natural
+/// speech boundary detection. Greedy updates provide live preview during speech,
+/// while stable/rescan processing happens at utterance boundaries.
+///
+/// # Architecture
+///
+/// VAD events drive all processing decisions:
+/// - **SpeechStart** → Begin utterance tracking, enable greedy updates
+/// - **Speaking** → Continue greedy updates for live preview
+/// - **SpeechEnd** → Trigger stable/rescan at natural boundary
+/// - **Silent** → Skip greedy (prevents hallucinations)
+///
+/// This eliminates arbitrary RMS thresholds and provides natural segmentation
+/// based on actual speech patterns.
 pub struct VerifiedStreamingSession {
     // Model components
     encoder: ConformerEncoder,
@@ -1276,59 +1310,62 @@ pub struct VerifiedStreamingSession {
     sample_rate: u32,
 
     // Audio buffers
-    // complete_audio stores audio from `audio_base_samples` onward (not from absolute start)
-    // This allows trimming confirmed audio to bound memory usage
-    complete_audio: Vec<f32>,    // Audio from audio_base_samples to now
-    audio_base_samples: usize,   // Samples trimmed from start (for absolute timestamp calculation)
-    working_audio: Vec<f32>,     // Audio from last stable frontier - for stable
-    greedy_buffer: Vec<f32>,     // Rolling window for greedy (10s default)
+    complete_audio: Vec<f32>,    // Full audio from audio_base_samples to now
+    audio_base_samples: usize,   // Samples trimmed from start (for timestamp calc)
+    working_audio: Vec<f32>,     // Audio from last stable frontier
+    greedy_buffer: Vec<f32>,     // Rolling window for greedy preview
 
     // Timing
-    total_samples: usize,        // Total samples received
-    frontier_samples: usize,     // Samples up to stable verification frontier
-    greedy_window_samples: usize,
+    total_samples: usize,
+    frontier_samples: usize,
 
-    // CONFIRMED FRONTIER - audio we've definitively transcribed and won't reprocess
-    // This is the key optimization: once stable confirms a sentence boundary,
-    // we never need to re-decode that audio again.
-    confirmed_samples: usize,                           // Samples we're 100% sure about
-    confirmed_tokens: Vec<TimestampedToken>,            // Tokens from confirmed audio
-    confirmed_encoder_frames: i32,                      // Encoder frames at confirmed point
+    // Confirmed frontier - audio we've verified and won't reprocess
+    confirmed_samples: usize,
+    confirmed_tokens: Vec<TimestampedToken>,
+    confirmed_encoder_frames: i32,
 
-    // Processing tracking (by samples)
+    // Processing tracking
     last_greedy_samples: usize,
     greedy_interval_samples: usize,
+    last_rescan_samples: usize,
+    rescan_interval_samples: usize,
+    max_accumulate_samples: usize,
+    min_stable_samples: usize,
 
-    // Rescan tracking
-    last_rescan_samples: usize,       // When we last did full rescan
-    rescan_interval_samples: usize,   // How often to rescan (e.g., 30s)
-    long_silence_samples: usize,      // Silence threshold for rescan trigger (2s)
-
-    // Silence detection for natural segmentation
-    silence_samples: usize,       // Consecutive samples below threshold
-    silence_threshold: f32,       // Energy threshold (RMS)
-    silence_trigger_samples: usize, // Samples of silence to trigger stable (500ms)
-    max_accumulate_samples: usize, // Safety limit for accumulation
-
-    // Token state (by source)
-    rescan_tokens: Vec<TimestampedToken>,    // From full rescan (highest quality)
-    stable_tokens: Vec<TimestampedToken>,    // From stable passes
-    tentative_tokens: Vec<TimestampedToken>, // From greedy (preview)
-
-    // Merged output
-    verified_tokens: Vec<TimestampedToken>,  // Best merged output
+    // Token state
+    rescan_tokens: Vec<TimestampedToken>,
+    stable_tokens: Vec<TimestampedToken>,
+    tentative_tokens: Vec<TimestampedToken>,
+    verified_tokens: Vec<TimestampedToken>,
 
     // Frame timing
     frame_duration_ms: f32,
 
-    // Debug flag (cached to avoid repeated env var lookups)
+    // Debug flag
     debug: bool,
 
-    // Voice Activity Detection (optional)
-    #[cfg(feature = "vad")]
-    vad: Option<VadProcessor>,
-    #[cfg(feature = "vad")]
-    last_vad_event: Option<VadEvent>,
+    // VAD state (required - drives all segmentation)
+    vad: VadProcessor,
+    last_vad_event: VadEvent,
+    in_utterance: bool,
+    utterance_start_samples: usize,
+
+    // Pre-roll buffer: captures audio right before SpeechStart to avoid missing word beginnings
+    pre_roll_buffer: Vec<f32>,
+    pre_roll_samples: usize,  // How many samples to keep (e.g., 500ms)
+
+    // Speech regions for finalize: (start_sample, end_sample) of each utterance
+    speech_regions: Vec<(usize, usize)>,
+
+    // Silence tracking
+    consecutive_silent_samples: usize,
+
+    // Track whether first speech has been detected (for initial audio handling)
+    first_speech_seen: bool,
+
+    // Last displayed tokens (persist through silence for UI stability)
+    last_displayed_tokens: Vec<TimestampedToken>,
+    last_display_end_ms: u32,
 }
 
 impl VerifiedStreamingSession {
@@ -1341,7 +1378,6 @@ impl VerifiedStreamingSession {
         config: VerifiedStreamingConfig,
     ) -> Result<Self> {
         let sample_rate = model_config.preprocessor.sample_rate;
-        let greedy_window_samples = (config.greedy_window_ms as usize * sample_rate as usize) / 1000;
 
         // Frame duration for timestamp conversion
         let subsampling_factor = model_config.encoder.subsampling_factor as usize;
@@ -1350,17 +1386,12 @@ impl VerifiedStreamingSession {
 
         // Convert config to samples
         let greedy_interval_samples = (config.greedy_interval_ms as usize * sample_rate as usize) / 1000;
-        let silence_trigger_samples = (config.silence_trigger_ms as usize * sample_rate as usize) / 1000;
         let max_accumulate_samples = (config.max_accumulate_ms as usize * sample_rate as usize) / 1000;
-        let long_silence_samples = (config.long_silence_ms as usize * sample_rate as usize) / 1000;
         let rescan_interval_samples = (config.rescan_interval_ms as usize * sample_rate as usize) / 1000;
+        let min_stable_samples = (config.min_stable_audio_ms as usize * sample_rate as usize) / 1000;
 
-        // Initialize VAD if configured
-        #[cfg(feature = "vad")]
-        let vad = match &config.vad {
-            Some(vad_config) => Some(VadProcessor::new(vad_config.clone())?),
-            None => None,
-        };
+        // Initialize VAD (required)
+        let vad = VadProcessor::new(config.vad.clone())?;
 
         Ok(Self {
             encoder,
@@ -1369,15 +1400,14 @@ impl VerifiedStreamingSession {
             vocabulary,
             config: config.clone(),
             sample_rate,
-            // Audio buffers - capacity for ~60s unconfirmed audio (confirmed gets trimmed)
+            // Audio buffers - capacity for ~60s audio
             complete_audio: Vec::with_capacity(sample_rate as usize * 60),
             audio_base_samples: 0,
             working_audio: Vec::with_capacity(sample_rate as usize * 60),
-            greedy_buffer: Vec::with_capacity(greedy_window_samples * 2),
+            greedy_buffer: Vec::with_capacity(sample_rate as usize * 30),  // Up to 30s utterance
             // Timing
             total_samples: 0,
             frontier_samples: 0,
-            greedy_window_samples,
             // Confirmed frontier (starts at 0 - nothing confirmed yet)
             confirmed_samples: 0,
             confirmed_tokens: Vec::new(),
@@ -1388,12 +1418,8 @@ impl VerifiedStreamingSession {
             // Rescan tracking
             last_rescan_samples: 0,
             rescan_interval_samples,
-            long_silence_samples,
-            // Silence detection
-            silence_samples: 0,
-            silence_threshold: config.silence_threshold,
-            silence_trigger_samples,
             max_accumulate_samples,
+            min_stable_samples,
             // Token state
             rescan_tokens: Vec::new(),
             stable_tokens: Vec::new(),
@@ -1402,138 +1428,215 @@ impl VerifiedStreamingSession {
             frame_duration_ms,
             // Cache debug flag once at startup
             debug: std::env::var("ROSELLAS_DEBUG").is_ok(),
-            // VAD
-            #[cfg(feature = "vad")]
+            // VAD state (required - drives greedy segmentation)
             vad,
-            #[cfg(feature = "vad")]
-            last_vad_event: None,
+            last_vad_event: VadEvent::Silent,
+            in_utterance: false,
+            utterance_start_samples: 0,
+            // Pre-roll buffer: 2000ms to catch word starts before VAD triggers
+            // (VAD can have significant latency, so 500ms wasn't enough)
+            pre_roll_buffer: Vec::with_capacity(sample_rate as usize * 2),
+            pre_roll_samples: sample_rate as usize * 2,  // 2000ms
+            // Speech regions for finalize
+            speech_regions: Vec::new(),
+            // Silence tracking
+            consecutive_silent_samples: 0,
+            // First speech tracking
+            first_speech_seen: false,
+            // Last displayed tokens (for UI stability during silence)
+            last_displayed_tokens: Vec::new(),
+            last_display_end_ms: 0,
         })
     }
 
     /// Add audio samples and get transcription update.
+    ///
+    /// Processing is driven entirely by VAD events:
+    /// - **SpeechStart**: Begin utterance tracking
+    /// - **Speaking**: Run greedy updates for live preview
+    /// - **SpeechEnd**: Trigger stable/rescan at natural boundary
+    /// - **Silent**: Skip greedy to prevent hallucinations
     pub fn add_audio(&mut self, samples: &[f32]) -> Result<VerifiedStreamingUpdate> {
         let start = std::time::Instant::now();
 
-        // Process VAD if enabled
-        #[cfg(feature = "vad")]
-        let vad_event = if let Some(ref mut vad) = self.vad {
-            // Get the latest VAD event from processing this chunk
-            let event = vad.process_latest(samples);
-            if let Some(ref e) = event {
-                self.last_vad_event = Some(*e);
+        // Process VAD - this drives all segmentation decisions
+        // Process ALL events to catch SpeechStart/SpeechEnd transitions that might
+        // occur in the middle of a large audio chunk
+        let vad_events = self.vad.process(samples);
+        for event in &vad_events {
+            // Handle state transitions for ALL events
+            match event {
+                VadEvent::SpeechStart => {
+                    self.in_utterance = true;
 
-                // Debug VAD events
-                if self.debug {
-                    match e {
-                        VadEvent::SpeechStart => eprintln!("[DEBUG] VAD: Speech started"),
-                        VadEvent::SpeechEnd => eprintln!("[DEBUG] VAD: Speech ended"),
-                        VadEvent::Speaking { probability } => {
-                            eprintln!("[DEBUG] VAD: Speaking (prob={probability:.2})");
+                    if !self.first_speech_seen {
+                        // First speech ever: use ALL audio from start (not just pre-roll)
+                        // This captures speech that occurred before VAD triggered
+                        self.first_speech_seen = true;
+                        self.utterance_start_samples = 0;  // Start from beginning
+                        self.greedy_buffer.clear();
+                        self.greedy_buffer.extend_from_slice(&self.complete_audio);
+
+                        if self.debug {
+                            eprintln!("[DEBUG] VAD: FIRST speech started - using ALL {} samples from start",
+                                     self.complete_audio.len());
                         }
-                        VadEvent::Silent => { /* Don't spam silence */ }
+                    } else {
+                        // Subsequent speech: use pre-roll (to catch word beginnings)
+                        let pre_roll_len = self.pre_roll_buffer.len();
+                        self.utterance_start_samples = self.total_samples.saturating_sub(pre_roll_len);
+
+                        // Clear greedy buffer and prepend pre-roll audio
+                        self.greedy_buffer.clear();
+                        self.greedy_buffer.extend_from_slice(&self.pre_roll_buffer);
+
+                        if self.debug {
+                            eprintln!("[DEBUG] VAD: Speech started - greedy buffer cleared, {} pre-roll samples added",
+                                     pre_roll_len);
+                        }
+                    }
+                    self.tentative_tokens.clear();
+                }
+                VadEvent::SpeechEnd => {
+                    self.in_utterance = false;
+
+                    // Record this speech region for finalize
+                    let region_end = self.total_samples;
+                    if region_end > self.utterance_start_samples {
+                        self.speech_regions.push((self.utterance_start_samples, region_end));
+                        if self.debug {
+                            let duration_s = (region_end - self.utterance_start_samples) as f32 / self.sample_rate as f32;
+                            eprintln!("[DEBUG] VAD: Speech ended - recorded region {}..{} ({:.1}s)",
+                                     self.utterance_start_samples, region_end, duration_s);
+                        }
+                    }
+
+                    // Store current tentative tokens for display during silence
+                    // This prevents content from disappearing when utterance ends
+                    if !self.tentative_tokens.is_empty() {
+                        self.last_displayed_tokens = self.tentative_tokens.clone();
+                        if let Some(last) = self.last_displayed_tokens.last() {
+                            self.last_display_end_ms = last.abs_end_ms;
+                        }
+                        if self.debug {
+                            eprintln!("[DEBUG] Stored {} tokens for silence display (end={}ms)",
+                                     self.last_displayed_tokens.len(), self.last_display_end_ms);
+                        }
                     }
                 }
+                VadEvent::Speaking { probability } => {
+                    if self.debug {
+                        eprintln!("[DEBUG] VAD: Speaking (prob={probability:.2})");
+                    }
+                }
+                VadEvent::Silent => { /* Don't spam silence */ }
             }
-            event
-        } else {
-            None
-        };
+        }
+        // Store the last event for display purposes
+        if let Some(event) = vad_events.last() {
+            self.last_vad_event = *event;
+        }
 
         // Add to ALL buffers
-        self.complete_audio.extend_from_slice(samples);  // Never trimmed - for rescans
+        self.complete_audio.extend_from_slice(samples);  // For rescans
         self.working_audio.extend_from_slice(samples);   // From last stable frontier
-        self.greedy_buffer.extend_from_slice(samples);   // Rolling window
         self.total_samples += samples.len();
 
-        // Trim greedy buffer to window size
-        if self.greedy_buffer.len() > self.greedy_window_samples {
-            let trim = self.greedy_buffer.len() - self.greedy_window_samples;
-            self.greedy_buffer.drain(..trim);
+        // Always maintain pre-roll buffer (rolling window of recent audio)
+        // This catches word beginnings that occur before VAD triggers
+        self.pre_roll_buffer.extend_from_slice(samples);
+        if self.pre_roll_buffer.len() > self.pre_roll_samples {
+            let trim = self.pre_roll_buffer.len() - self.pre_roll_samples;
+            self.pre_roll_buffer.drain(..trim);
         }
 
-        // Detect silence for natural segmentation
-        // Use VAD if enabled, otherwise fall back to RMS threshold
-        #[cfg(feature = "vad")]
-        let is_silence = if self.vad.is_some() {
-            // Use VAD for silence detection
-            vad_event.map_or(true, |e| e.is_silent())
-        } else {
-            // Fall back to RMS
-            let rms: f32 = (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32).sqrt();
-            rms < self.silence_threshold
-        };
+        // VAD-bounded greedy: only accumulate during speech
+        // This ensures greedy only decodes the CURRENT utterance, not cross-utterance
+        if self.in_utterance {
+            self.greedy_buffer.extend_from_slice(samples);
+        }
+        // Note: greedy_buffer is cleared and pre-roll prepended on SpeechStart
 
-        #[cfg(not(feature = "vad"))]
-        let is_silence = {
-            let rms: f32 = (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32).sqrt();
-            rms < self.silence_threshold
-        };
+        // Check for SpeechEnd trigger (natural segmentation point)
+        let speech_ended = self.last_vad_event == VadEvent::SpeechEnd;
 
-        if is_silence {
-            self.silence_samples += samples.len();
+        // Track consecutive silence for fallback greedy
+        if self.last_vad_event.is_silent() {
+            self.consecutive_silent_samples += samples.len();
         } else {
-            self.silence_samples = 0;
+            self.consecutive_silent_samples = 0;
         }
 
-        // Process greedy if interval elapsed (by samples) and enough audio
+        // Process greedy if:
+        // 1. Currently in an utterance (VAD-bounded)
+        // 2. Interval elapsed since last greedy
+        // 3. Enough audio in buffer (at least 500ms for reasonable output)
         let greedy_samples_since_last = self.total_samples - self.last_greedy_samples;
-        if greedy_samples_since_last >= self.greedy_interval_samples
-            && self.greedy_buffer.len() >= self.sample_rate as usize // At least 1s
-        {
+        let min_greedy_samples = self.sample_rate as usize / 2;  // 500ms minimum
+
+        let should_run_greedy = self.in_utterance
+            && greedy_samples_since_last >= self.greedy_interval_samples
+            && self.greedy_buffer.len() >= min_greedy_samples;
+
+        if should_run_greedy {
+            if self.debug {
+                eprintln!("[DEBUG] Running greedy on {:.1}s utterance audio",
+                         self.greedy_buffer.len() as f32 / self.sample_rate as f32);
+            }
             self.process_greedy()?;
             self.last_greedy_samples = self.total_samples;
         }
 
         // Check for full rescan triggers:
-        // 1. Long silence (2s+) - end of utterance, rescan everything
-        // 2. Periodic interval (30s) - correct accumulated errors
+        // 1. SpeechEnd with enough audio - natural utterance boundary
+        // 2. Periodic interval - safety limit for long recordings
         let samples_since_rescan = self.total_samples - self.last_rescan_samples;
-        let long_silence_trigger = self.silence_samples >= self.long_silence_samples
-            && self.complete_audio.len() >= self.sample_rate as usize * 2; // At least 2s audio
-        let periodic_rescan_trigger = samples_since_rescan >= self.rescan_interval_samples
-            && self.complete_audio.len() >= self.sample_rate as usize * 5; // At least 5s audio
+        let speech_end_rescan = speech_ended
+            && self.config.rescan_on_speech_end
+            && self.complete_audio.len() >= self.sample_rate as usize * 2;  // At least 2s
+        let periodic_rescan = samples_since_rescan >= self.rescan_interval_samples
+            && self.complete_audio.len() >= self.sample_rate as usize * 5;  // At least 5s
 
-        if long_silence_trigger || periodic_rescan_trigger {
+        if speech_end_rescan || periodic_rescan {
             if self.debug {
-                if long_silence_trigger {
-                    eprintln!("[DEBUG] Long silence ({:.1}s), triggering FULL RESCAN from start",
-                             self.silence_samples as f32 / self.sample_rate as f32);
+                if speech_end_rescan {
+                    eprintln!("[DEBUG] SpeechEnd, triggering FULL RESCAN ({:.1}s audio)",
+                             self.complete_audio.len() as f32 / self.sample_rate as f32);
                 } else {
-                    eprintln!("[DEBUG] Periodic rescan ({:.1}s since last), triggering FULL RESCAN",
+                    eprintln!("[DEBUG] Periodic rescan ({:.1}s since last)",
                              samples_since_rescan as f32 / self.sample_rate as f32);
                 }
             }
             self.full_rescan()?;
             self.last_rescan_samples = self.total_samples;
-            self.silence_samples = 0;
             return Ok(self.build_update(start.elapsed().as_secs_f32() * 1000.0));
         }
 
         // Process stable when:
-        // 1. Silence detected (natural pause) - let speaker's pauses segment, OR
-        // 2. Max accumulation reached (safety limit)
-        let min_stable_samples = (self.config.min_stable_audio_ms as usize * self.sample_rate as usize) / 1000;
-        let silence_trigger = self.silence_samples >= self.silence_trigger_samples
-            && self.working_audio.len() >= min_stable_samples;
+        // 1. SpeechEnd detected - natural speech boundary
+        // 2. Max accumulation reached - safety limit
+        let speech_end_stable = speech_ended
+            && self.config.stable_on_speech_end
+            && self.working_audio.len() >= self.min_stable_samples;
         let max_trigger = self.working_audio.len() >= self.max_accumulate_samples;
 
-        if silence_trigger || max_trigger {
+        if speech_end_stable || max_trigger {
             if self.debug {
-                if silence_trigger {
-                    eprintln!("[DEBUG] Silence detected ({:.0}ms), triggering stable",
-                             self.silence_samples as f32 * 1000.0 / self.sample_rate as f32);
+                if speech_end_stable {
+                    eprintln!("[DEBUG] SpeechEnd, triggering stable ({:.1}s working audio)",
+                             self.working_audio.len() as f32 / self.sample_rate as f32);
                 } else {
                     eprintln!("[DEBUG] Max accumulation reached, triggering stable");
                 }
             }
             self.process_stable()?;
-            self.silence_samples = 0; // Reset after processing
         }
 
         Ok(self.build_update(start.elapsed().as_secs_f32() * 1000.0))
     }
 
-    /// Process greedy window (fast tentative output).
+    /// Process greedy on current utterance (fast tentative output).
+    /// VAD-bounded: greedy buffer contains only audio from current utterance start.
     fn process_greedy(&mut self) -> Result<()> {
         use rosellas_audio::MlxLogMelExtractor;
 
@@ -1541,9 +1644,9 @@ impl VerifiedStreamingSession {
             return Ok(());
         }
 
-        // Calculate offset: where does this buffer start in absolute time?
-        let buffer_start_samples = self.total_samples - self.greedy_buffer.len();
-        let offset_ms = (buffer_start_samples * 1000 / self.sample_rate as usize) as u32;
+        // Calculate offset: greedy buffer starts at utterance_start_samples
+        // This is the absolute time when SpeechStart fired
+        let offset_ms = (self.utterance_start_samples * 1000 / self.sample_rate as usize) as u32;
 
         // Extract mel using batch extractor
         let mel_extractor = MlxLogMelExtractor::new(&self.mel_config)?;
@@ -1656,8 +1759,8 @@ impl VerifiedStreamingSession {
             .iter()
             .filter_map(|t| {
                 let text = self.vocabulary.get(t.id as usize)?.clone();
-                // Skip blank/dot/space tokens
-                if text.chars().all(|c| c == '.' || c == '▁' || c.is_whitespace()) {
+                // Skip blank/space-only tokens but keep punctuation
+                if text.chars().all(|c| c == '▁' || c.is_whitespace()) {
                     return None;
                 }
                 let frame_start_ms = (t.frame as f32 * self.frame_duration_ms) as u32;
@@ -1699,6 +1802,16 @@ impl VerifiedStreamingSession {
 
         // Clear working audio (start fresh from new frontier)
         self.working_audio.clear();
+
+        // Clear greedy buffer so new utterances start fresh
+        // This prevents old audio from confusing the decoder after a pause
+        self.greedy_buffer.clear();
+
+        // Clear tentative tokens (they're now stale)
+        self.tentative_tokens.clear();
+
+        // Reset silence tracking (new utterance starts fresh)
+        self.consecutive_silent_samples = 0;
 
         // Debug
         if self.debug {
@@ -1828,18 +1941,11 @@ impl VerifiedStreamingSession {
                             (new_confirmed_samples / hop / subsampling) as i32;
                         self.confirmed_samples = new_confirmed_samples;
 
-                        // MEMORY OPTIMIZATION: Trim confirmed audio from complete_audio
-                        // to bound memory usage for long recordings
-                        let samples_to_trim = new_confirmed_samples.saturating_sub(self.audio_base_samples);
-                        if samples_to_trim > 0 && samples_to_trim < self.complete_audio.len() {
-                            self.complete_audio.drain(..samples_to_trim);
-                            self.audio_base_samples = new_confirmed_samples;
-
-                            if self.debug {
-                                eprintln!("[DEBUG] Trimmed {} samples, complete_audio now {} samples",
-                                         samples_to_trim, self.complete_audio.len());
-                            }
-                        }
+                        // NOTE: We intentionally do NOT trim confirmed audio here.
+                        // Keeping all audio allows finalize() to do a TRUE batch rescan
+                        // with proper per-feature mel normalization over the entire recording.
+                        // This is critical for matching batch mode output exactly.
+                        // Memory cost is bounded by typical recording lengths (minutes, not hours).
 
                         if self.debug {
                             eprintln!("[DEBUG] CONFIRMED {} tokens up to {}ms ({} samples, {} enc frames)",
@@ -1893,26 +1999,146 @@ impl VerifiedStreamingSession {
     }
 
     /// Finalize and get final transcription.
-    /// Does a FULL RESCAN from start for highest accuracy.
+    /// Processes each speech region separately for clean per-region mel normalization.
+    ///
+    /// Each speech region (identified by VAD) is processed as a mini-batch:
+    /// 1. Extract mel with per-feature normalization over just that region
+    /// 2. Run encoder and decoder
+    /// 3. Combine tokens with proper absolute timestamps
+    ///
+    /// This produces output matching the quality of live greedy (which also processes
+    /// per-utterance) while ensuring all audio is captured.
     pub fn finalize(&mut self) -> Result<VerifiedStreamingUpdate> {
+        use rosellas_audio::MlxLogMelExtractor;
+
         let start = std::time::Instant::now();
 
-        // FULL RESCAN from start - like batch mode
-        if !self.complete_audio.is_empty() {
-            if self.debug {
-                eprintln!("[DEBUG] Finalize: FULL RESCAN of {} samples ({:.1}s)",
-                         self.complete_audio.len(),
-                         self.complete_audio.len() as f32 / self.sample_rate as f32);
+        if self.complete_audio.is_empty() {
+            // No audio - return empty or tentative
+            if !self.tentative_tokens.is_empty() {
+                for t in &mut self.tentative_tokens {
+                    t.verified = true;
+                }
+                self.verified_tokens = std::mem::take(&mut self.tentative_tokens);
             }
-            self.full_rescan()?;
+            return Ok(self.build_update(start.elapsed().as_secs_f32() * 1000.0));
         }
 
-        // If rescan produced nothing, fall back to tentative
-        if self.verified_tokens.is_empty() && !self.tentative_tokens.is_empty() {
-            for t in &mut self.tentative_tokens {
-                t.verified = true;
+        // If currently in an utterance, add the current region up to now
+        if self.in_utterance && self.total_samples > self.utterance_start_samples {
+            self.speech_regions.push((self.utterance_start_samples, self.total_samples));
+        }
+
+        // Calculate how much audio is covered by speech regions
+        let total_speech_samples: usize = self.speech_regions.iter()
+            .map(|(s, e)| e.saturating_sub(*s))
+            .sum();
+        let coverage = total_speech_samples as f32 / self.complete_audio.len().max(1) as f32;
+
+        // ALWAYS use full batch for finalize to ensure we never miss any words.
+        // Per-region processing was causing words in VAD gaps to be lost.
+        // The final output should always process ALL recorded audio.
+        let use_full_batch = true;
+        let _ = coverage;  // Keep for potential future use
+
+        if use_full_batch {
+            if self.debug {
+                eprintln!("[DEBUG] Finalize: Using FULL BATCH (coverage={:.0}%, regions={})",
+                         coverage * 100.0, self.speech_regions.len());
             }
-            self.verified_tokens = std::mem::take(&mut self.tentative_tokens);
+            // Process all audio as one batch
+            self.speech_regions.clear();
+            self.speech_regions.push((0, self.complete_audio.len()));
+        } else if self.debug {
+            eprintln!("[DEBUG] Finalize: Using PER-REGION (coverage={:.0}%, regions={})",
+                     coverage * 100.0, self.speech_regions.len());
+        }
+
+        if self.debug {
+            eprintln!("[DEBUG] Finalize: Processing {} speech regions", self.speech_regions.len());
+            for (i, (s, e)) in self.speech_regions.iter().enumerate() {
+                eprintln!("[DEBUG]   Region {}: {}..{} ({:.1}s)",
+                         i, s, e, (*e - *s) as f32 / self.sample_rate as f32);
+            }
+        }
+
+        let mel_extractor = MlxLogMelExtractor::new(&self.mel_config)?;
+        let mut all_tokens: Vec<TimestampedToken> = Vec::new();
+
+        // Process each speech region separately
+        // This gives each region its own mel normalization (like greedy does)
+        for (region_start, region_end) in &self.speech_regions {
+            // Extract audio for this region
+            let audio_start = region_start.saturating_sub(self.audio_base_samples);
+            let audio_end = region_end.saturating_sub(self.audio_base_samples)
+                .min(self.complete_audio.len());
+
+            if audio_start >= audio_end || audio_start >= self.complete_audio.len() {
+                continue;
+            }
+
+            let region_audio = &self.complete_audio[audio_start..audio_end];
+            if region_audio.len() < self.sample_rate as usize / 4 {
+                // Skip very short regions (< 250ms)
+                continue;
+            }
+
+            // Calculate time offset for this region
+            let offset_ms = (*region_start * 1000 / self.sample_rate as usize) as u32;
+
+            if self.debug {
+                eprintln!("[DEBUG] Processing region {}..{} ({} samples, offset={}ms)",
+                         region_start, region_end, region_audio.len(), offset_ms);
+            }
+
+            // 1. BATCH MEL EXTRACTION (per-region normalization)
+            let mel = mel_extractor.extract(region_audio, Dtype::Float32)?;
+
+            // 2. ENCODER FORWARD
+            let (encoder_output, _) = self.encoder.forward(&mel, None)?;
+
+            // 3. DECODER (fresh state for each region)
+            let (tokens, _, _) = self.decoder.decode_chunk(&encoder_output, None, 0)?;
+
+            // Convert to timestamped tokens with proper offset
+            for t in &tokens {
+                let Some(text) = self.vocabulary.get(t.id as usize).cloned() else {
+                    continue;
+                };
+
+                // Skip blank/space-only tokens but keep punctuation
+                if text.chars().all(|c| c == '▁' || c.is_whitespace()) {
+                    continue;
+                }
+
+                let frame_start_ms = (t.frame as f32 * self.frame_duration_ms) as u32;
+                let frame_end_ms = frame_start_ms + (t.duration_frames.max(1) as f32 * self.frame_duration_ms) as u32;
+
+                all_tokens.push(TimestampedToken {
+                    id: t.id,
+                    text,
+                    abs_start_ms: offset_ms + frame_start_ms,
+                    abs_end_ms: offset_ms + frame_end_ms,
+                    confidence: t.confidence,
+                    verified: true,
+                    source: TokenSource::Rescan,
+                    is_anchor: false,
+                    revisions: Vec::new(),
+                });
+            }
+        }
+
+        self.verified_tokens = all_tokens;
+
+        // Clear incremental state
+        self.tentative_tokens.clear();
+        self.confirmed_tokens.clear();
+        self.frontier_samples = self.total_samples;
+
+        if self.debug {
+            let text: String = self.verified_tokens.iter().map(|t| t.text.as_str()).collect();
+            eprintln!("[DEBUG] Finalize complete: {} tokens", self.verified_tokens.len());
+            eprintln!("[DEBUG] Text: {:?}", text.replace('▁', " "));
         }
 
         Ok(self.build_update(start.elapsed().as_secs_f32() * 1000.0))
@@ -1933,11 +2159,24 @@ impl VerifiedStreamingSession {
         // Reset processing tracking
         self.last_greedy_samples = 0;
         self.last_rescan_samples = 0;
-        self.silence_samples = 0;
+        // Reset token state
         self.rescan_tokens.clear();
         self.stable_tokens.clear();
         self.tentative_tokens.clear();
         self.verified_tokens.clear();
+        // Reset VAD state
+        self.vad.reset();
+        self.last_vad_event = VadEvent::Silent;
+        self.in_utterance = false;
+        self.utterance_start_samples = 0;
+        self.pre_roll_buffer.clear();
+        self.speech_regions.clear();
+        self.consecutive_silent_samples = 0;
+        // Reset first speech tracking
+        self.first_speech_seen = false;
+        // Reset display state
+        self.last_displayed_tokens.clear();
+        self.last_display_end_ms = 0;
     }
 
     /// Get current frontier in milliseconds.
@@ -1967,7 +2206,15 @@ impl VerifiedStreamingSession {
             .collect();
         let verified_text = cleanup(&verified_raw);
 
-        let tentative_after_frontier: Vec<&TimestampedToken> = self.tentative_tokens
+        // During silence, use last_displayed_tokens instead of empty tentative_tokens
+        // This keeps the previous utterance visible during pauses
+        let display_tokens = if !self.in_utterance && self.tentative_tokens.is_empty() && !self.last_displayed_tokens.is_empty() {
+            &self.last_displayed_tokens
+        } else {
+            &self.tentative_tokens
+        };
+
+        let tentative_after_frontier: Vec<&TimestampedToken> = display_tokens
             .iter()
             .filter(|t| t.abs_start_ms >= frontier)
             .collect();
@@ -1986,14 +2233,14 @@ impl VerifiedStreamingSession {
 
         VerifiedStreamingUpdate {
             verified: self.verified_tokens.clone(),
-            tentative: self.tentative_tokens.clone(),
+            tentative: display_tokens.clone(),
             text,
             verified_text,
             tentative_text,
             frontier_ms: frontier,
             latency_ms,
-            #[cfg(feature = "vad")]
             vad_event: self.last_vad_event,
+            in_utterance: self.in_utterance,
         }
     }
 

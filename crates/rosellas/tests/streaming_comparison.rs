@@ -332,6 +332,101 @@ fn test_verified_streaming() -> Result<(), Box<dyn std::error::Error>> {
 
 #[test]
 #[ignore] // Requires model to be downloaded
+fn test_batch_vs_streaming_input_wav() -> Result<(), Box<dyn std::error::Error>> {
+    // Compare batch vs streaming on input.wav
+    let audio_path = std::path::PathBuf::from("/Users/nickpaterno/work/reference/nvidia/input.wav");
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    println!("Loading model...");
+    let mut model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    // First: Batch transcription
+    println!("\n=== BATCH TRANSCRIPTION (input.wav) ===");
+    let batch_result = model.transcribe(&audio_path, rosellas::TranscribeOptions::default())?;
+    println!("Text: {}", batch_result.text());
+
+    println!("\nBatch sentences:");
+    for sentence in batch_result.sentences() {
+        println!("  {:.2}s - {:.2}s: {}", sentence.start, sentence.end, sentence.text);
+    }
+
+    // Second: Streaming transcription
+    println!("\n=== STREAMING TRANSCRIPTION (input.wav) ===");
+    let config = VerifiedStreamingConfig::default();
+    let mut session = model.into_verified_stream(config)?;
+
+    let audio = load_audio(&audio_path, 16000)?;
+    println!("Audio: {:.1}s", audio.len() as f32 / 16000.0);
+
+    // Process in 500ms chunks
+    for chunk in audio.chunks(8000) {
+        let _ = session.add_audio(chunk)?;
+    }
+
+    let final_update = session.finalize()?;
+    println!("Text: {}", final_update.verified_text);
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_batch_vs_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
+    // Compare batch vs streaming on two.wav
+    let audio_path = std::path::PathBuf::from("/Users/nickpaterno/work/reference/nvidia/two.wav");
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    println!("Loading model...");
+    let mut model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    // First: Batch transcription
+    println!("\n=== BATCH TRANSCRIPTION (two.wav) ===");
+    let batch_result = model.transcribe(&audio_path, rosellas::TranscribeOptions::default())?;
+    println!("Text: {}", batch_result.text());
+
+    // Print batch timestamps
+    println!("\nBatch sentences:");
+    for sentence in batch_result.sentences() {
+        println!("  {:.2}s - {:.2}s: {}", sentence.start, sentence.end, sentence.text);
+    }
+
+    // Second: Streaming transcription
+    println!("\n=== STREAMING TRANSCRIPTION (two.wav) ===");
+    let config = VerifiedStreamingConfig::default();
+    let mut session = model.into_verified_stream(config)?;
+
+    let audio = load_audio(&audio_path, 16000)?;
+    println!("Audio: {:.1}s", audio.len() as f32 / 16000.0);
+
+    // Process in 500ms chunks
+    for chunk in audio.chunks(8000) {
+        let _ = session.add_audio(chunk)?;
+    }
+
+    let final_update = session.finalize()?;
+    println!("Text: {}", final_update.verified_text);
+
+    // Print streaming timestamps
+    println!("\nStreaming timestamps:");
+    for token in &final_update.verified {
+        println!("  {}ms - {}ms: {}", token.abs_start_ms, token.abs_end_ms, token.text.replace('▁', " "));
+    }
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
 fn test_verified_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
     // Test on two.wav to compare timestamps with batch
     let audio_path = std::path::PathBuf::from("/Users/nickpaterno/work/reference/nvidia/two.wav");
@@ -423,6 +518,511 @@ fn test_verified_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
             println!();
         }
     }
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
+    //! Simulates real-time streaming and shows what live display would show at each step.
+    //! This helps diagnose issues where final output is good but live output is incomplete.
+
+    let audio_path = std::path::PathBuf::from("/Users/nickpaterno/work/reference/nvidia/two.wav");
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    fn format_srt_time(ms: u32) -> String {
+        let hours = ms / 3_600_000;
+        let minutes = (ms % 3_600_000) / 60_000;
+        let seconds = (ms % 60_000) / 1000;
+        let millis = ms % 1000;
+        format!("{:02}:{:02}:{:02},{:03}", hours, minutes, seconds, millis)
+    }
+
+    println!("Loading model...");
+    let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    let config = VerifiedStreamingConfig::default();
+    let mut session = model.into_verified_stream(config)?;
+
+    let audio = load_audio(&audio_path, 16000)?;
+    println!("Audio: {:.1}s ({} samples)", audio.len() as f32 / 16000.0, audio.len());
+
+    println!("\n============================================================");
+    println!("=== LIVE STREAMING SIMULATION ===");
+    println!("============================================================\n");
+
+    // Track state for SRT-like display
+    let mut last_utterance_end_ms: u32 = 0;
+    let mut pending_boundary: Option<u32> = None;  // Applied on next utterance start
+    let mut was_in_utterance = false;
+    let mut utterance_count = 0;
+
+    // Process in 500ms chunks (8000 samples at 16kHz) - like real-time
+    for (chunk_idx, chunk) in audio.chunks(8000).enumerate() {
+        let update = session.add_audio(chunk)?;
+
+        let time_s = (chunk_idx + 1) as f32 * 0.5;
+
+        // Detect utterance transitions
+        let utterance_just_ended = was_in_utterance && !update.in_utterance;
+        let utterance_just_started = !was_in_utterance && update.in_utterance;
+
+        if utterance_just_started {
+            utterance_count += 1;
+            println!("[{:.1}s] === UTTERANCE {} STARTED ===", time_s, utterance_count);
+        }
+
+        // Show VAD state
+        let vad_indicator = match update.vad_event {
+            rosellas::VadEvent::SpeechStart => "🎤 START",
+            rosellas::VadEvent::Speaking { .. } => "🔊 SPEAKING",
+            rosellas::VadEvent::SpeechEnd => "⏸ END",
+            rosellas::VadEvent::Silent => "🔇 SILENT",
+        };
+
+        // Show what live display would show (filtered by last_utterance_end_ms)
+        let current_tentative: Vec<_> = update.tentative.iter()
+            .filter(|t| t.abs_start_ms >= last_utterance_end_ms)
+            .collect();
+        let current_verified: Vec<_> = update.verified.iter()
+            .filter(|t| t.abs_start_ms >= last_utterance_end_ms)
+            .collect();
+
+        let display_text = if !current_tentative.is_empty() {
+            current_tentative.iter()
+                .map(|t| t.text.replace('▁', " "))
+                .collect::<String>()
+                .trim()
+                .to_string()
+        } else if !current_verified.is_empty() {
+            current_verified.iter()
+                .map(|t| t.text.replace('▁', " "))
+                .collect::<String>()
+                .trim()
+                .to_string()
+        } else {
+            "(empty)".to_string()
+        };
+
+        let (start_ms, end_ms) = if !current_tentative.is_empty() {
+            (current_tentative.first().map(|t| t.abs_start_ms).unwrap_or(0),
+             current_tentative.last().map(|t| t.abs_end_ms).unwrap_or(0))
+        } else if !current_verified.is_empty() {
+            (current_verified.first().map(|t| t.abs_start_ms).unwrap_or(0),
+             current_verified.last().map(|t| t.abs_end_ms).unwrap_or(0))
+        } else {
+            (0, 0)
+        };
+
+        // Print what live display would show
+        println!("[{:.1}s] {} | tentative={} verified={} | {} --> {} | {}",
+                 time_s, vad_indicator,
+                 update.tentative.len(), update.verified.len(),
+                 format_srt_time(start_ms), format_srt_time(end_ms),
+                 if display_text.len() > 60 { format!("{}...", &display_text[..60]) } else { display_text.clone() });
+
+        // Update boundary when NEW utterance STARTS (not on utterance end)
+        // This keeps previous utterance visible during silence
+        if utterance_just_started {
+            // Set boundary to previous utterance's end (or current if none)
+            let new_boundary = if let Some(last) = pending_boundary {
+                last
+            } else {
+                update.frontier_ms
+            };
+            if new_boundary > last_utterance_end_ms {
+                println!("[{:.1}s] === NEW UTTERANCE, boundary updated: {}ms -> {}ms",
+                         time_s, last_utterance_end_ms, new_boundary);
+                last_utterance_end_ms = new_boundary;
+            }
+            pending_boundary = None;
+        }
+
+        // Record pending boundary when utterance ends (applied on next start)
+        if utterance_just_ended {
+            let new_boundary = update.verified.last()
+                .map(|t| t.abs_end_ms)
+                .or_else(|| update.tentative.last().map(|t| t.abs_end_ms))
+                .unwrap_or(update.frontier_ms);
+            pending_boundary = Some(new_boundary);
+            println!("[{:.1}s] === UTTERANCE ENDED === pending boundary: {}ms",
+                     time_s, new_boundary);
+        }
+
+        was_in_utterance = update.in_utterance;
+    }
+
+    // Finalize
+    println!("\n============================================================");
+    println!("=== FINAL BATCH OUTPUT ===");
+    println!("============================================================\n");
+
+    let final_update = session.finalize()?;
+
+    // Group into sentences for SRT
+    let mut current_sentence = Vec::new();
+    let mut srt_idx = 1u32;
+
+    for token in &final_update.verified {
+        current_sentence.push(token);
+
+        let text_trimmed = token.text.trim_start_matches('▁');
+        let is_sentence_end = text_trimmed.ends_with('.')
+            || text_trimmed.ends_with('?')
+            || text_trimmed.ends_with('!')
+            || text_trimmed == "."
+            || text_trimmed == "?"
+            || text_trimmed == "!";
+
+        if is_sentence_end && !current_sentence.is_empty() {
+            let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+            let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
+            let text: String = current_sentence.iter()
+                .map(|t| t.text.replace('▁', " "))
+                .collect::<String>()
+                .trim()
+                .to_string();
+
+            if !text.is_empty() {
+                println!("{}", srt_idx);
+                println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+                println!("{}", text);
+                println!();
+                srt_idx += 1;
+            }
+            current_sentence.clear();
+        }
+    }
+
+    if !current_sentence.is_empty() {
+        let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+        let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
+        let text: String = current_sentence.iter()
+            .map(|t| t.text.replace('▁', " "))
+            .collect::<String>()
+            .trim()
+            .to_string();
+
+        if !text.is_empty() {
+            println!("{}", srt_idx);
+            println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+            println!("{}", text);
+            println!();
+        }
+    }
+
+    println!("Final text: {}", final_update.verified_text);
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_batch_vs_streaming_srt_two_wav() -> Result<(), Box<dyn std::error::Error>> {
+    // Side-by-side comparison of batch vs streaming SRT output
+    let audio_path = std::path::PathBuf::from("/Users/nickpaterno/work/reference/nvidia/two.wav");
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    fn format_srt_time(ms: u32) -> String {
+        let hours = ms / 3_600_000;
+        let minutes = (ms % 3_600_000) / 60_000;
+        let seconds = (ms % 60_000) / 1000;
+        let millis = ms % 1000;
+        format!("{:02}:{:02}:{:02},{:03}", hours, minutes, seconds, millis)
+    }
+
+    println!("Loading model...");
+    let mut model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    // =========================================================================
+    // BATCH SRT
+    // =========================================================================
+    println!("\n============================================================");
+    println!("=== BATCH SRT (two.wav) ===");
+    println!("============================================================\n");
+
+    let batch_result = model.transcribe(&audio_path, rosellas::TranscribeOptions::default())?;
+
+    // Batch already produces sentences
+    for (i, sentence) in batch_result.sentences().iter().enumerate() {
+        println!("{}", i + 1);
+        println!("{} --> {}",
+            format_srt_time((sentence.start * 1000.0) as u32),
+            format_srt_time((sentence.end * 1000.0) as u32));
+        println!("{}", sentence.text);
+        println!();
+    }
+
+    // =========================================================================
+    // STREAMING SRT
+    // =========================================================================
+    println!("\n============================================================");
+    println!("=== STREAMING SRT (two.wav) ===");
+    println!("============================================================\n");
+
+    let config = VerifiedStreamingConfig::default();
+    let mut session = model.into_verified_stream(config)?;
+
+    let audio = load_audio(&audio_path, 16000)?;
+
+    // Process in 500ms chunks (simulating real-time)
+    for chunk in audio.chunks(8000) {
+        let _ = session.add_audio(chunk)?;
+    }
+
+    let final_update = session.finalize()?;
+
+    // Group streaming tokens into sentences for SRT
+    let mut current_sentence = Vec::new();
+    let mut srt_idx = 1u32;
+
+    for token in &final_update.verified {
+        current_sentence.push(token);
+
+        // Check for sentence boundary
+        let text_trimmed = token.text.trim_start_matches('▁');
+        let is_sentence_end = text_trimmed.ends_with('.')
+            || text_trimmed.ends_with('?')
+            || text_trimmed.ends_with('!')
+            || text_trimmed == "."
+            || text_trimmed == "?"
+            || text_trimmed == "!";
+
+        if is_sentence_end && !current_sentence.is_empty() {
+            let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+            let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
+            let text: String = current_sentence.iter()
+                .map(|t| t.text.replace('▁', " "))
+                .collect::<String>()
+                .trim()
+                .to_string();
+
+            if !text.is_empty() {
+                println!("{}", srt_idx);
+                println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+                println!("{}", text);
+                println!();
+                srt_idx += 1;
+            }
+            current_sentence.clear();
+        }
+    }
+
+    // Output remaining tokens
+    if !current_sentence.is_empty() {
+        let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+        let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
+        let text: String = current_sentence.iter()
+            .map(|t| t.text.replace('▁', " "))
+            .collect::<String>()
+            .trim()
+            .to_string();
+
+        if !text.is_empty() {
+            println!("{}", srt_idx);
+            println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+            println!("{}", text);
+            println!();
+        }
+    }
+
+    // =========================================================================
+    // COMPARISON SUMMARY
+    // =========================================================================
+    println!("\n============================================================");
+    println!("=== COMPARISON ===");
+    println!("============================================================");
+    println!("Batch text:     {}", batch_result.text());
+    println!("Streaming text: {}", final_update.verified_text);
+    println!("Match: {}", batch_result.text() == final_update.verified_text);
+
+    Ok(())
+}
+
+#[test]
+#[ignore] // Requires model to be downloaded
+fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
+    //! Test streaming with long pauses between utterances.
+    //! This file has multiple sentences with significant gaps between them.
+
+    let audio_path = std::path::PathBuf::from("/Users/nickpaterno/work/reference/nvidia/long_pauses.wav");
+    if !audio_path.exists() {
+        eprintln!("Skipping test, audio file not found: {:?}", audio_path);
+        return Ok(());
+    }
+
+    fn format_srt_time(ms: u32) -> String {
+        let hours = ms / 3_600_000;
+        let minutes = (ms % 3_600_000) / 60_000;
+        let seconds = (ms % 60_000) / 1000;
+        let millis = ms % 1000;
+        format!("{:02}:{:02}:{:02},{:03}", hours, minutes, seconds, millis)
+    }
+
+    println!("Loading model...");
+    let model = Parakeet::from_pretrained("mlx-community/parakeet-tdt-0.6b-v3")?
+        .bf16()
+        .build()?;
+
+    let config = VerifiedStreamingConfig::default();
+    let mut session = model.into_verified_stream(config)?;
+
+    let audio = load_audio(&audio_path, 16000)?;
+    println!("Audio: {:.1}s ({} samples)", audio.len() as f32 / 16000.0, audio.len());
+
+    println!("\n============================================================");
+    println!("=== LIVE STREAMING SIMULATION (long_pauses.wav) ===");
+    println!("============================================================\n");
+
+    // Track state for display
+    let mut last_utterance_end_ms: u32 = 0;
+    let mut pending_boundary: Option<u32> = None;
+    let mut was_in_utterance = false;
+    let mut utterance_count = 0;
+
+    // Process in 500ms chunks (8000 samples at 16kHz)
+    for (chunk_idx, chunk) in audio.chunks(8000).enumerate() {
+        let update = session.add_audio(chunk)?;
+
+        let time_s = (chunk_idx + 1) as f32 * 0.5;
+
+        // Detect transitions
+        let utterance_just_started = update.in_utterance && !was_in_utterance;
+        let utterance_just_ended = !update.in_utterance && was_in_utterance;
+
+        if utterance_just_started {
+            utterance_count += 1;
+            println!("[{:.1}s] === UTTERANCE {} STARTED ===", time_s, utterance_count);
+        }
+
+        // Show VAD state (condensed for long files)
+        let vad_indicator = if update.in_utterance { "SPEAKING" } else { "SILENT" };
+
+        // Get display text
+        let current_tentative: Vec<_> = update.tentative.iter()
+            .filter(|t| t.abs_start_ms >= last_utterance_end_ms)
+            .collect();
+
+        let display_text = if !current_tentative.is_empty() {
+            current_tentative.iter()
+                .map(|t| t.text.replace('▁', " "))
+                .collect::<String>()
+                .trim()
+                .to_string()
+        } else {
+            "(waiting)".to_string()
+        };
+
+        let (start_ms, end_ms) = if !current_tentative.is_empty() {
+            (current_tentative.first().map(|t| t.abs_start_ms).unwrap_or(0),
+             current_tentative.last().map(|t| t.abs_end_ms).unwrap_or(0))
+        } else {
+            (0, 0)
+        };
+
+        // Only print on transitions or during speech
+        if utterance_just_started || utterance_just_ended || update.in_utterance {
+            println!("[{:.1}s] {} | {} --> {} | {}",
+                     time_s, vad_indicator,
+                     format_srt_time(start_ms), format_srt_time(end_ms),
+                     if display_text.len() > 70 { format!("{}...", &display_text[..70]) } else { display_text.clone() });
+        }
+
+        // Update boundary when NEW utterance STARTS
+        if utterance_just_started {
+            if let Some(last) = pending_boundary {
+                if last > last_utterance_end_ms {
+                    last_utterance_end_ms = last;
+                }
+            }
+            pending_boundary = None;
+        }
+
+        // Record pending boundary when utterance ends
+        if utterance_just_ended {
+            let new_boundary = update.tentative.last()
+                .map(|t| t.abs_end_ms)
+                .unwrap_or(update.frontier_ms);
+            pending_boundary = Some(new_boundary);
+            println!("[{:.1}s] === UTTERANCE {} ENDED ===", time_s, utterance_count);
+        }
+
+        was_in_utterance = update.in_utterance;
+    }
+
+    // Finalize
+    println!("\n============================================================");
+    println!("=== FINAL BATCH OUTPUT ===");
+    println!("============================================================\n");
+
+    let final_update = session.finalize()?;
+
+    // Group into sentences for SRT
+    let mut current_sentence = Vec::new();
+    let mut srt_idx = 1u32;
+
+    for token in &final_update.verified {
+        current_sentence.push(token);
+
+        let text_trimmed = token.text.trim_start_matches('▁');
+        let is_sentence_end = text_trimmed.ends_with('.')
+            || text_trimmed.ends_with('?')
+            || text_trimmed.ends_with('!')
+            || text_trimmed == "."
+            || text_trimmed == "?"
+            || text_trimmed == "!";
+
+        if is_sentence_end && !current_sentence.is_empty() {
+            let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+            let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
+            let text: String = current_sentence.iter()
+                .map(|t| t.text.replace('▁', " "))
+                .collect::<String>()
+                .trim()
+                .to_string();
+
+            if !text.is_empty() {
+                println!("{}", srt_idx);
+                println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+                println!("{}", text);
+                println!();
+                srt_idx += 1;
+            }
+            current_sentence.clear();
+        }
+    }
+
+    // Output remaining tokens
+    if !current_sentence.is_empty() {
+        let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+        let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
+        let text: String = current_sentence.iter()
+            .map(|t| t.text.replace('▁', " "))
+            .collect::<String>()
+            .trim()
+            .to_string();
+
+        if !text.is_empty() {
+            println!("{}", srt_idx);
+            println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+            println!("{}", text);
+            println!();
+        }
+    }
+
+    println!("Total utterances detected: {}", utterance_count);
+    println!("Final text: {}", final_update.verified_text);
 
     Ok(())
 }
