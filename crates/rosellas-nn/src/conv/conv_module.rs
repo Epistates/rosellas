@@ -3,9 +3,76 @@ use rosellas_core::{Result, WeightMap};
 
 use super::DepthwiseConv1d;
 
+/// Normalization type for the conv module
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConvNormType {
+    BatchNorm,
+    LayerNorm,
+    /// Fused batch norm from NeMo - simple affine transform without running stats
+    /// Used when running_mean/running_var are not in the checkpoint
+    FusedBatchNorm,
+}
+
+impl Default for ConvNormType {
+    fn default() -> Self {
+        ConvNormType::BatchNorm
+    }
+}
+
+impl ConvNormType {
+    pub fn from_str(s: &str) -> Self {
+        match s.to_lowercase().as_str() {
+            "layer_norm" | "layernorm" | "ln" => ConvNormType::LayerNorm,
+            "fused_batch_norm" | "fusedbatchnorm" | "fused" => ConvNormType::FusedBatchNorm,
+            _ => ConvNormType::BatchNorm, // Also handles "batch_norm"
+        }
+    }
+}
+
+/// Simple affine transform: x * weight + bias (channel-wise)
+/// NeMo's FusedBatchNorm1d - drop-in replacement for BatchNorm after training
+struct FusedBatchNorm {
+    weight: mlx_rs::module::Param<Array>,
+    bias: mlx_rs::module::Param<Array>,
+}
+
+impl FusedBatchNorm {
+    fn new(num_features: i32) -> mlx_rs::error::Result<Self> {
+        Ok(Self {
+            weight: mlx_rs::module::Param::new(Array::ones::<f32>(&[num_features])?),
+            bias: mlx_rs::module::Param::new(Array::zeros::<f32>(&[num_features])?),
+        })
+    }
+
+    fn forward(&self, x: &Array) -> mlx_rs::error::Result<Array> {
+        // Input x: [batch, seq, channels]
+        // weight and bias: [channels]
+        // Output: x * weight + bias (broadcast along batch and seq dimensions)
+        let scaled = ops::multiply(x, &*self.weight)?;
+        ops::add(&scaled, &*self.bias)
+    }
+}
+
+/// Wrapper for normalization layer (BatchNorm, LayerNorm, or FusedBatchNorm)
+enum NormLayer {
+    BatchNorm(nn::BatchNorm),
+    LayerNorm(nn::LayerNorm),
+    FusedBatchNorm(FusedBatchNorm),
+}
+
+impl NormLayer {
+    fn forward(&mut self, x: &Array) -> mlx_rs::error::Result<Array> {
+        match self {
+            NormLayer::BatchNorm(bn) => bn.forward(x),
+            NormLayer::LayerNorm(ln) => ln.forward(x),
+            NormLayer::FusedBatchNorm(fbn) => fbn.forward(x),
+        }
+    }
+}
+
 /// Conformer convolution module
 /// Structure: LayerNorm -> Pointwise Conv (expand) -> GLU -> Depthwise Conv ->
-///            BatchNorm -> Swish -> Pointwise Conv (project)
+///            Norm (BatchNorm or LayerNorm) -> Swish -> Pointwise Conv (project)
 ///
 /// All convolutions operate in NLC format (batch, length, channels)
 pub struct ConvModule {
@@ -15,16 +82,28 @@ pub struct ConvModule {
     kernel_size: i32,
     #[allow(dead_code)]
     padding: i32,
+    #[allow(dead_code)]
+    norm_type: ConvNormType,
 
     // Layers
     pointwise1: nn::Conv1d, // Expansion: d_model -> 2*d_model
     depthwise: DepthwiseConv1d,
-    batch_norm: nn::BatchNorm,
+    norm: NormLayer,
     pointwise2: nn::Conv1d, // Projection: d_model -> d_model
 }
 
 impl ConvModule {
     pub fn new(d_model: i32, kernel_size: i32, _expansion_factor: i32, _dtype: Dtype) -> Result<Self> {
+        Self::with_norm_type(d_model, kernel_size, _expansion_factor, _dtype, ConvNormType::BatchNorm)
+    }
+
+    pub fn with_norm_type(
+        d_model: i32,
+        kernel_size: i32,
+        _expansion_factor: i32,
+        _dtype: Dtype,
+        norm_type: ConvNormType,
+    ) -> Result<Self> {
         // Pointwise expansion: d_model -> 2 * d_model (for GLU)
         let pointwise1 = nn::Conv1dBuilder::new(d_model, 2 * d_model, 1)
             .bias(true)
@@ -34,8 +113,21 @@ impl ConvModule {
         let padding = (kernel_size - 1) / 2;
         let depthwise = DepthwiseConv1d::new(d_model, kernel_size, padding)?;
 
-        // Batch norm (operates on features, which is last dim in NLC)
-        let batch_norm = nn::BatchNormBuilder::new(d_model).build()?;
+        // Normalization layer based on config
+        let norm = match norm_type {
+            ConvNormType::BatchNorm => {
+                let bn = nn::BatchNormBuilder::new(d_model).build()?;
+                NormLayer::BatchNorm(bn)
+            }
+            ConvNormType::LayerNorm => {
+                let ln = nn::LayerNormBuilder::new(d_model).build()?;
+                NormLayer::LayerNorm(ln)
+            }
+            ConvNormType::FusedBatchNorm => {
+                let fbn = FusedBatchNorm::new(d_model)?;
+                NormLayer::FusedBatchNorm(fbn)
+            }
+        };
 
         // Pointwise projection: d_model -> d_model
         let pointwise2 = nn::Conv1dBuilder::new(d_model, d_model, 1)
@@ -46,9 +138,10 @@ impl ConvModule {
             d_model,
             kernel_size,
             padding,
+            norm_type,
             pointwise1,
             depthwise,
-            batch_norm,
+            norm,
             pointwise2,
         })
     }
@@ -68,8 +161,8 @@ impl ConvModule {
         let x = self.depthwise.forward(&x)?;
         // x shape: [batch, seq, d_model]
 
-        // Batch norm (uses running_mean/var in eval mode)
-        let x = self.batch_norm.forward(&x)?;
+        // Normalization (BatchNorm or LayerNorm)
+        let x = self.norm.forward(&x)?;
 
         // Swish activation
         let x = nn::silu(&x)?;
@@ -140,8 +233,8 @@ impl ConvModule {
         let (x, new_cache) = self.depthwise.forward_causal(&x, conv_cache)?;
         // x shape: [batch, seq, d_model]
 
-        // Batch norm (uses running_mean/var in eval mode)
-        let x = self.batch_norm.forward(&x)?;
+        // Normalization (BatchNorm or LayerNorm)
+        let x = self.norm.forward(&x)?;
 
         // Swish activation
         let x = nn::silu(&x)?;
@@ -175,21 +268,46 @@ impl ConvModule {
         // Load depthwise conv
         self.depthwise.load_weights(weights, &format!("{}.depthwise_conv", prefix))?;
 
-        // Load batch norm: {prefix}.batch_norm.{weight,bias,running_mean,running_var}
-        if let Some(w) = weights.get(&format!("{}.batch_norm.weight", prefix)) {
-            self.batch_norm.weight = mlx_rs::module::Param::new(Some(w.clone()));
+        // Load normalization layer based on type
+        match &mut self.norm {
+            NormLayer::BatchNorm(bn) => {
+                // Load batch norm: {prefix}.batch_norm.{weight,bias,running_mean,running_var}
+                if let Some(w) = weights.get(&format!("{}.batch_norm.weight", prefix)) {
+                    bn.weight = mlx_rs::module::Param::new(Some(w.clone()));
+                }
+                if let Some(b) = weights.get(&format!("{}.batch_norm.bias", prefix)) {
+                    bn.bias = mlx_rs::module::Param::new(Some(b.clone()));
+                }
+                if let Some(rm) = weights.get(&format!("{}.batch_norm.running_mean", prefix)) {
+                    bn.running_mean = mlx_rs::module::Param::new(Some(rm.clone()));
+                }
+                if let Some(rv) = weights.get(&format!("{}.batch_norm.running_var", prefix)) {
+                    bn.running_var = mlx_rs::module::Param::new(Some(rv.clone()));
+                }
+                // Set batch norm to eval mode
+                bn.training = false;
+            }
+            NormLayer::LayerNorm(ln) => {
+                // Load layer norm: {prefix}.batch_norm.{weight,bias}
+                // NeMo uses "batch_norm" in the key name even for LayerNorm
+                if let Some(w) = weights.get(&format!("{}.batch_norm.weight", prefix)) {
+                    ln.weight = mlx_rs::module::Param::new(Some(w.clone()));
+                }
+                if let Some(b) = weights.get(&format!("{}.batch_norm.bias", prefix)) {
+                    ln.bias = mlx_rs::module::Param::new(Some(b.clone()));
+                }
+            }
+            NormLayer::FusedBatchNorm(fbn) => {
+                // Load fused batch norm: {prefix}.batch_norm.{weight,bias}
+                // NeMo's FusedBatchNorm1d only has weight and bias, no running stats
+                if let Some(w) = weights.get(&format!("{}.batch_norm.weight", prefix)) {
+                    fbn.weight = mlx_rs::module::Param::new(w.clone());
+                }
+                if let Some(b) = weights.get(&format!("{}.batch_norm.bias", prefix)) {
+                    fbn.bias = mlx_rs::module::Param::new(b.clone());
+                }
+            }
         }
-        if let Some(b) = weights.get(&format!("{}.batch_norm.bias", prefix)) {
-            self.batch_norm.bias = mlx_rs::module::Param::new(Some(b.clone()));
-        }
-        if let Some(rm) = weights.get(&format!("{}.batch_norm.running_mean", prefix)) {
-            self.batch_norm.running_mean = mlx_rs::module::Param::new(Some(rm.clone()));
-        }
-        if let Some(rv) = weights.get(&format!("{}.batch_norm.running_var", prefix)) {
-            self.batch_norm.running_var = mlx_rs::module::Param::new(Some(rv.clone()));
-        }
-        // Set batch norm to eval mode (use running_mean/var instead of computing batch stats)
-        self.batch_norm.training = false;
 
         // Load pointwise conv2 (projection): {prefix}.pointwise_conv2.weight/bias
         if let Some(w) = weights.get(&format!("{}.pointwise_conv2.weight", prefix)) {

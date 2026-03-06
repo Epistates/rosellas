@@ -180,8 +180,6 @@ impl DepthwiseConv1d {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mlx_rs::Dtype;
-
     #[test]
     fn test_causal_forward_basic() {
         let conv = DepthwiseConv1d::new(4, 3, 1).unwrap();

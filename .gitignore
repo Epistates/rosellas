@@ -1,2 +1,14 @@
 /target
 .DS_Store
+
+# Output files
+*.srt
+*.vtt
+*.gif
+outputs/
+
+# Debug examples
+crates/rosellas/examples/debug_*.rs
+crates/rosellas/examples/test_*.rs
+
+.strategy

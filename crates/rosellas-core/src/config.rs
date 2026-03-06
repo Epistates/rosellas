@@ -91,6 +91,15 @@ pub struct PreprocessConfig {
     pub preemph: Option<f32>,
     #[serde(default = "default_mag_power")]
     pub mag_power: f32,
+    /// Magnitude mode for spectrogram computation:
+    /// - "L1": |real| + |imag| (used by TDT models, default for backward compatibility)
+    /// - "L2": sqrt(real² + imag²) (standard, used by NeMo RNNT models)
+    #[serde(default = "default_magnitude_mode")]
+    pub magnitude_mode: String,
+}
+
+fn default_magnitude_mode() -> String {
+    "L1".to_string()
 }
 
 fn default_preemph() -> Option<f32> {
@@ -134,6 +143,13 @@ pub struct ConformerConfig {
     pub subsampling_conv_chunking_factor: i32,
     #[serde(default)]
     pub att_context_size: Option<[i32; 2]>,
+    /// Normalization type in conv module: "batch_norm" or "layer_norm"
+    #[serde(default = "default_conv_norm_type")]
+    pub conv_norm_type: String,
+}
+
+fn default_conv_norm_type() -> String {
+    "batch_norm".to_string()
 }
 
 fn default_true() -> bool {

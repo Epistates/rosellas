@@ -3,6 +3,16 @@ use rosellas_core::{Result, WeightHelper, WeightMap};
 
 use super::RelativePositionalEncoding;
 
+/// Force an array to be contiguous in memory.
+/// MLX transpose creates views with non-contiguous strides that can produce
+/// incorrect results in subsequent matmul operations. This uses flatten→reshape
+/// to force a proper contiguous copy.
+fn force_contiguous(arr: &Array) -> std::result::Result<Array, mlx_rs::error::Exception> {
+    let shape = arr.shape();
+    let shape_i32: Vec<i32> = shape.iter().map(|&x| x as i32).collect();
+    arr.flatten(None, None)?.reshape(&shape_i32)
+}
+
 /// Relative Positional Multi-Head Attention
 /// Based on Shaw et al. "Self-Attention with Relative Position Representations"
 /// Matches NeMo/parakeet-mlx implementation
@@ -149,23 +159,50 @@ impl RelPosMultiHeadAttention {
         let q_u = ops::add(&q, &self.pos_bias_u)?;
         let q_v = ops::add(&q, &self.pos_bias_v)?;
 
-        // Transpose to [batch, heads, seq, dim]
+        // Transpose to [batch, heads, seq, dim] and force contiguous
         let q_u = q_u.transpose_axes(&[0, 2, 1, 3])?;
+        let q_u_shape: Vec<i32> = q_u.shape().iter().map(|&x| x as i32).collect();
+        let q_u_dtype = q_u.dtype();
+        let q_u_data: Vec<f32> = q_u.flatten(None, None)?.as_slice().to_vec();
+        let q_u = Array::from_slice(&q_u_data, &q_u_shape).as_dtype(q_u_dtype)?;
+
         let q_v = q_v.transpose_axes(&[0, 2, 1, 3])?;
+        let q_v_shape: Vec<i32> = q_v.shape().iter().map(|&x| x as i32).collect();
+        let q_v_dtype = q_v.dtype();
+        let q_v_data: Vec<f32> = q_v.flatten(None, None)?.as_slice().to_vec();
+        let q_v = Array::from_slice(&q_v_data, &q_v_shape).as_dtype(q_v_dtype)?;
 
         // Reshape K, V: [batch, seq, heads, dim] -> [batch, heads, seq, dim]
         let k = k.reshape(&[batch, k_seq, self.num_heads, self.head_dim])?;
+
         let k = k.transpose_axes(&[0, 2, 1, 3])?;
+        // Force contiguous memory by creating a new array from the flattened data
+        let k_shape: Vec<i32> = k.shape().iter().map(|&x| x as i32).collect();
+        let k_dtype = k.dtype();
+        let k_data: Vec<f32> = k.flatten(None, None)?.as_slice().to_vec();
+        let k = Array::from_slice(&k_data, &k_shape).as_dtype(k_dtype)?;
 
         let v = v.reshape(&[batch, k_seq, self.num_heads, self.head_dim])?;
         let v = v.transpose_axes(&[0, 2, 1, 3])?;
+        let v_shape: Vec<i32> = v.shape().iter().map(|&x| x as i32).collect();
+        let v_dtype = v.dtype();
+        let v_data: Vec<f32> = v.flatten(None, None)?.as_slice().to_vec();
+        let v = Array::from_slice(&v_data, &v_shape).as_dtype(v_dtype)?;
 
         // Reshape P: [1, pos_len, d_model] -> [1, heads, pos_len, head_dim] -> transpose
         let p = p.reshape(&[batch, pos_len, self.num_heads, self.head_dim])?;
         let p = p.transpose_axes(&[0, 2, 1, 3])?;
+        let p_shape: Vec<i32> = p.shape().iter().map(|&x| x as i32).collect();
+        let p_dtype = p.dtype();
+        let p_data: Vec<f32> = p.flatten(None, None)?.as_slice().to_vec();
+        let p = Array::from_slice(&p_data, &p_shape).as_dtype(p_dtype)?;
 
         // Compute position-based attention: Q_v @ P^T
         let p_t = p.transpose_axes(&[0, 1, 3, 2])?;
+        let p_t_shape: Vec<i32> = p_t.shape().iter().map(|&x| x as i32).collect();
+        let p_t_dtype = p_t.dtype();
+        let p_t_data: Vec<f32> = p_t.flatten(None, None)?.as_slice().to_vec();
+        let p_t = Array::from_slice(&p_t_data, &p_t_shape).as_dtype(p_t_dtype)?;
         let matrix_bd = ops::matmul(&q_v, &p_t)?;
         // matrix_bd shape: [batch, heads, q_seq, pos_len]
 
@@ -173,34 +210,41 @@ impl RelPosMultiHeadAttention {
         let matrix_bd = self.rel_shift(&matrix_bd)?;
         // Still [batch, heads, q_seq, pos_len]
 
-        // Slice to key sequence length and scale
+        // Slice to key sequence length (before scaling)
         // matrix_bd[:, :, :, :k_seq]
-        let bd_indices: Vec<i32> = (0..k_seq).collect();
-        let bd_idx = Array::from_slice(&bd_indices, &[k_seq]);
-        let matrix_bd = take_axis(&matrix_bd, &bd_idx, 3)?;
-        let matrix_bd = ops::multiply(&matrix_bd, &Array::from_f32(self.scale))?;
+        // Force contiguous before slicing
+        let bd_shape: Vec<i32> = matrix_bd.shape().iter().map(|&x| x as i32).collect();
+        let bd_dtype = matrix_bd.dtype();
+        let bd_data: Vec<f32> = matrix_bd.flatten(None, None)?.as_slice().to_vec();
+        let matrix_bd = Array::from_slice(&bd_data, &bd_shape).as_dtype(bd_dtype)?;
 
-        // Apply mask to matrix_bd if provided
-        let matrix_bd = if let Some(m) = mask {
-            let m_expanded = m.expand_dims(0)?;
-            // Where mask is true, set to -inf
-            // For now, just add the mask (assuming it's already in additive form)
-            ops::add(&matrix_bd, &m_expanded)?
-        } else {
-            matrix_bd
-        };
+        // Slice to key sequence length using IndexOp instead of take_axis
+        // matrix_bd[:, :, :, :k_seq]
+        let matrix_bd = matrix_bd.index((.., .., .., ..(k_seq as i32)));
 
-        // Use scaled_dot_product_attention pattern:
-        // Compute content attention (q_u @ k^T) and combine with position bias
+        // Compute content attention (q_u @ k^T)
         let k_t = k.transpose_axes(&[0, 1, 3, 2])?;
+        // Force contiguous memory by creating a new array from the flattened data
+        let k_t_shape: Vec<i32> = k_t.shape().iter().map(|&x| x as i32).collect();
+        let k_t_dtype = k_t.dtype();
+        let k_t_data: Vec<f32> = k_t.flatten(None, None)?.as_slice().to_vec();
+        let k_t = Array::from_slice(&k_t_data, &k_t_shape).as_dtype(k_t_dtype)?;
         let matrix_ac = ops::matmul(&q_u, &k_t)?;
         // matrix_ac shape: [batch, heads, q_seq, k_seq]
 
         // Combine content and position attention, then apply scale
-        let content_scores = ops::multiply(&matrix_ac, &Array::from_f32(self.scale))?;
+        // NeMo does: scores = (matrix_ac + matrix_bd) / s_d_k
+        let combined = ops::add(&matrix_ac, &matrix_bd)?;
+        let scores = ops::multiply(&combined, &Array::from_f32(self.scale))?;
 
-        // Add position bias (matrix_bd is already scaled)
-        let scores = ops::add(&content_scores, &matrix_bd)?;
+        // Apply mask to combined scores (not to matrix_bd alone)
+        // NeMo uses boolean mask with masked_fill(-inf), we use additive mask
+        let scores = if let Some(m) = mask {
+            let m_expanded = m.expand_dims(0)?;
+            ops::add(&scores, &m_expanded)?
+        } else {
+            scores
+        };
 
         // Softmax with precise=true for numerical stability
         // This matches Python MLX's logsumexp-based softmax
@@ -213,7 +257,9 @@ impl RelPosMultiHeadAttention {
         let attn_out = attn_out.transpose_axes(&[0, 2, 1, 3])?;
         let attn_out = attn_out.reshape(&[batch, q_seq, self.d_model])?;
 
-        Ok(self.out_proj.forward(&attn_out)?)
+        let output = self.out_proj.forward(&attn_out)?;
+
+        Ok(output)
     }
 
     /// Relative shift operation for efficient position-based attention
@@ -302,20 +348,26 @@ impl RelPosMultiHeadAttention {
         let total_k_len = k.shape()[1];
 
         // Reshape Q for multi-head: [batch, seq, d_model] -> [batch, heads, seq, dim]
+        // Force contiguous after transpose to avoid MLX non-contiguous matmul issues
         let q = q.reshape(&[batch, new_seq, self.num_heads, self.head_dim])?;
         let q_u = ops::add(&q, &self.pos_bias_u)?;
         let q_v = ops::add(&q, &self.pos_bias_v)?;
         let q_u = q_u.transpose_axes(&[0, 2, 1, 3])?;
+        let q_u = force_contiguous(&q_u)?;
         let q_v = q_v.transpose_axes(&[0, 2, 1, 3])?;
+        let q_v = force_contiguous(&q_v)?;
 
         // Reshape K, V: [batch, seq, heads, dim] -> [batch, heads, seq, dim]
         let k = k.reshape(&[batch, total_k_len, self.num_heads, self.head_dim])?;
         let k = k.transpose_axes(&[0, 2, 1, 3])?;
+        let k = force_contiguous(&k)?;
         let v = v.reshape(&[batch, total_k_len, self.num_heads, self.head_dim])?;
         let v = v.transpose_axes(&[0, 2, 1, 3])?;
+        let v = force_contiguous(&v)?;
 
         // Compute content attention (q_u @ k^T) - this part is correct for streaming
         let k_t = k.transpose_axes(&[0, 1, 3, 2])?;
+        let k_t = force_contiguous(&k_t)?;
         let matrix_ac = ops::matmul(&q_u, &k_t)?;
         let content_scores = ops::multiply(&matrix_ac, &Array::from_f32(self.scale))?;
 
@@ -347,6 +399,7 @@ impl RelPosMultiHeadAttention {
 
         // Transpose to [heads, new_seq, total_k_len, head_dim] for batched matmul
         let gathered = gathered.transpose_axes(&[2, 0, 1, 3])?;  // [heads, new_seq, total_k_len, head_dim]
+        let gathered = force_contiguous(&gathered)?;
 
         // Compute Q_v @ P^T for each (q, k) pair
         // q_v: [batch, heads, new_seq, head_dim]
@@ -375,13 +428,18 @@ impl RelPosMultiHeadAttention {
 
         // Reshape back: [batch, heads, seq, dim] -> [batch, seq, d_model]
         let attn_out = attn_out.transpose_axes(&[0, 2, 1, 3])?;
+        let attn_out = force_contiguous(&attn_out)?;
         let attn_out = attn_out.reshape(&[batch, new_seq, self.d_model])?;
 
         let output = self.out_proj.forward(&attn_out)?;
 
         // Update cache: concatenate K and V, then trim to max_cache_len
-        let k_for_cache = k.transpose_axes(&[0, 2, 1, 3])?.reshape(&[batch, total_k_len, self.d_model])?;
-        let v_for_cache = v.transpose_axes(&[0, 2, 1, 3])?.reshape(&[batch, total_k_len, self.d_model])?;
+        let k_for_cache = k.transpose_axes(&[0, 2, 1, 3])?;
+        let k_for_cache = force_contiguous(&k_for_cache)?;
+        let k_for_cache = k_for_cache.reshape(&[batch, total_k_len, self.d_model])?;
+        let v_for_cache = v.transpose_axes(&[0, 2, 1, 3])?;
+        let v_for_cache = force_contiguous(&v_for_cache)?;
+        let v_for_cache = v_for_cache.reshape(&[batch, total_k_len, self.d_model])?;
         let new_cache = ops::concatenate_axis(&[&k_for_cache, &v_for_cache], 2)?;
 
         // Trim cache to max size

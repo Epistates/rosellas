@@ -9,7 +9,7 @@ mod window;
 
 pub use decode::load_audio;
 pub use mel::{build_mel_filterbank, LogMelConfig, LogMelExtractor};
-pub use mlx_mel::MlxLogMelExtractor;
+pub use mlx_mel::{MagnitudeMode, MlxLogMelExtractor};
 pub use resample::resample;
 pub use streaming_mel::{AdaptiveNormalizer, StreamingMelExtractor};
 #[cfg(feature = "vad")]

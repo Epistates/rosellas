@@ -63,6 +63,7 @@ fn test_batch_vs_streaming_mel() -> Result<(), Box<dyn std::error::Error>> {
         pad_value: 0.0,
         preemph: Some(0.97),
         mag_power: 2.0,
+        magnitude_mode: "L1".to_string(),
     };
 
     // Load audio
@@ -1029,6 +1030,7 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Snapshot of streaming state at a point in time
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 struct StreamingSnapshot {
     chunk_idx: usize,
     time_s: f32,

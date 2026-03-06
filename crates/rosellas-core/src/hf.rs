@@ -42,6 +42,11 @@ impl HfRepo {
     pub fn weights(&self) -> Result<PathBuf> {
         self.get("model.safetensors")
     }
+
+    /// Get NeMo checkpoint file (for nemotron models)
+    pub fn nemo_checkpoint(&self, model_name: &str) -> Result<PathBuf> {
+        self.get(&format!("{}.nemo", model_name))
+    }
 }
 
 pub fn fetch_model(model_id: &str, cache_dir: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> {

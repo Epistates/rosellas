@@ -10,7 +10,14 @@ pub struct Subsampling {
     factor: i32,
     kernel_size: i32,
     stride: i32,
+    /// Standard padding (symmetric) for non-causal mode
     padding: i32,
+    /// Use causal (asymmetric) padding for streaming
+    causal: bool,
+    /// Left padding for causal mode
+    left_padding: i32,
+    /// Right padding for causal mode
+    right_padding: i32,
     #[allow(dead_code)]
     conv_channels: i32,
     #[allow(dead_code)]
@@ -37,19 +44,42 @@ impl Subsampling {
         let conv_channels = config.subsampling_conv_channels;
         let kernel_size = 3;
         let stride = 2;
-        let padding = 1;
+        let causal = config.causal_downsampling;
+
+        // For causal padding (streaming models), we use asymmetric padding
+        // to look back more than forward: left_pad = kernel_size - 1, right_pad = kernel_size // 2
+        // This matches NeMo's CausalConv2D behavior for kernel=3: left=2, right=1
+        let (left_padding, right_padding, padding) = if causal {
+            // NeMo uses: left_padding = kernel_size - 1, right_padding = kernel_size - stride
+            // For kernel=3, stride=2: left=2, right=1
+            let left_pad = kernel_size - 1;
+            let right_pad = kernel_size - stride;
+            (left_pad, right_pad, 0) // No symmetric padding, we'll pad manually
+        } else {
+            // Standard symmetric padding
+            (1, 1, 1)
+        };
 
         // Calculate final frequency dimension after all convolutions
+        // For causal mode, total padding = left + right = kernel_size - 1 + kernel_size - stride
+        // = 2*kernel_size - stride - 1 = 2*3 - 2 - 1 = 3
         let mut final_freq_dim = config.feat_in;
         for _ in 0..num_conv_stages {
-            final_freq_dim = (final_freq_dim + 2 * padding - kernel_size) / stride + 1;
+            let total_padding = if causal {
+                left_padding + right_padding
+            } else {
+                2 * padding
+            };
+            final_freq_dim = (final_freq_dim + total_padding - kernel_size) / stride + 1;
         }
 
         // First conv: 1 channel -> conv_channels
         // Conv2d weight shape: [out_channels, kH, kW, in_channels]
+        // For causal mode, we set padding=0 and manually pad before forward
+        let conv_padding = if causal { 0 } else { padding };
         let first_conv = nn::Conv2dBuilder::new(1, conv_channels, kernel_size)
             .stride(stride)
-            .padding(padding)
+            .padding(conv_padding)
             .build()?;
 
         // Subsequent layers: depthwise separable convolutions
@@ -62,7 +92,7 @@ impl Subsampling {
             // input_channels=1 to get correct weight shape [out, kH, kW, 1]
             let depthwise = nn::Conv2dBuilder::new(1, conv_channels, kernel_size)
                 .stride(stride)
-                .padding(padding)
+                .padding(conv_padding)
                 .groups(conv_channels)
                 .build()?;
             depthwise_convs.push(depthwise);
@@ -84,6 +114,9 @@ impl Subsampling {
             kernel_size,
             stride,
             padding,
+            causal,
+            left_padding,
+            right_padding,
             conv_channels,
             final_freq_dim,
             dtype,
@@ -94,11 +127,34 @@ impl Subsampling {
         })
     }
 
+    /// Apply causal padding to 4D tensor [batch, H, W, C] (NHWC format).
+    /// Pads both H and W dimensions with the same left/right padding.
+    fn apply_causal_padding(x: &Array, left: i32, right: i32) -> Result<Array> {
+        // In NHWC format: [batch, H, W, C]
+        // We pad H (dim 1) and W (dim 2) with left_padding on left, right_padding on right
+        // widths format: [(low_0, high_0), (low_1, high_1), ...]
+        let widths: [(i32, i32); 4] = [
+            (0, 0),         // batch: no padding
+            (left, right),  // H (time): causal padding
+            (left, right),  // W (freq): causal padding
+            (0, 0),         // C (channels): no padding
+        ];
+        Ok(ops::pad(x, &widths, None, None)?)
+    }
+
     pub fn forward(&mut self, x: &Array) -> Result<Array> {
         // Input: [batch, seq, feat_in]
 
         // Expand to add channel dim: [batch, seq, feat_in, 1] (NHWC format)
         let mut x = ops::expand_dims(x, -1)?;
+
+        // Store padding params for use in loop
+        let (causal, left_pad, right_pad) = (self.causal, self.left_padding, self.right_padding);
+
+        // Apply causal padding if needed (for streaming models)
+        if causal {
+            x = Self::apply_causal_padding(&x, left_pad, right_pad)?;
+        }
 
         // First conv + ReLU
         x = self.first_conv.forward(&x)?;
@@ -110,34 +166,100 @@ impl Subsampling {
             .iter_mut()
             .zip(self.pointwise_convs.iter_mut())
         {
+            // Apply causal padding before each strided depthwise conv
+            if causal {
+                x = Self::apply_causal_padding(&x, left_pad, right_pad)?;
+            }
             x = dw.forward(&x)?;
             x = pw.forward(&x)?;
             x = nn::relu(&x)?;
         }
 
-        // x shape should be: [batch, seq/factor, freq/factor, channels] in NHWC
-        // We need [batch, seq/factor, channels, freq/factor] to match Python's layout before flattening
-        let x = x.transpose_axes(&[0, 1, 3, 2])?;
+        // x is [B, T, F, C] in memory (NHWC format from our conv layers)
+        // We need to flatten to [B, T, C*F] where element [b,t,c*F+f] = input[b,t,f,c]
+        //
+        // Simply using transpose + reshape doesn't work in MLX because:
+        // - transpose creates a VIEW with different logical indices but same memory
+        // - reshape on a non-contiguous array doesn't copy data
+        // - The underlying memory order is preserved, not the logical order
+        //
+        // Solution: Use explicit gather to reorder elements correctly.
+        // Current flat order per timestep (F*C): [f0c0, f0c1, ..., f0c255, f1c0, ..., fFcC]
+        // Desired flat order per timestep (C*F): [c0f0, c0f1, ..., c0fF, c1f0, ..., cCfF]
+        // Permutation: to get output[c*F+f], read from input[f*C+c]
 
         let shape = x.shape();
         let batch = shape[0];
         let seq_out = shape[1];
+        let freq_dim = shape[2];    // F (17 after subsampling)
+        let channels = shape[3];    // C (256)
 
-        // Flatten to [batch, seq, channels * freq]
-        let x = x.reshape(&[batch, seq_out, -1])?;
+        // Our conv layers output [B, T, F, C] but NeMo expects [C*F] flattened order.
+        // We need: output[b,t,c*F+f] = input[b,t,f,c]
+        //
+        // The challenge: MLX reshape/transpose create views with different strides,
+        // but don't actually copy data. We need to force a true contiguous copy.
+        //
+        // Solution: Convert x from [B,T,F,C] to [B*T,F,C], transpose to [B*T,C,F],
+        // then use astype conversion to force a physical copy before final reshape.
+
+        mlx_rs::transforms::eval([&x])?;
+
+        // Reshape to [B*T, F, C]
+        let x_btfc = x.reshape(&[batch * seq_out, freq_dim, channels])?;
+
+        // Transpose to [B*T, C, F]
+        let x_btcf = x_btfc.transpose_axes(&[0, 2, 1])?;
+
+        // Force a physical copy by converting dtype and back
+        // This ensures the transposed view becomes a contiguous array
+        let x_btcf = x_btcf.as_dtype(mlx_rs::Dtype::Float32)?;
+        mlx_rs::transforms::eval([&x_btcf])?;
+
+        // Convert back to original dtype if needed
+        let x_btcf = x_btcf.as_dtype(x.dtype())?;
+        mlx_rs::transforms::eval([&x_btcf])?;
+
+        // Reshape to [B*T, C*F]
+        let x_flat = x_btcf.reshape(&[batch * seq_out, channels * freq_dim])?;
+        mlx_rs::transforms::eval([&x_flat])?;
+
+        // Reshape to [B, T, C*F]
+        let x = x_flat.reshape(&[batch, seq_out, -1])?;
+
+        // Check if we need to pad to match out_proj input size
+        // NeMo may use ceiling-based output calculation, producing different dimensions
+        let expected_in = self.out_proj.weight.shape()[1];
+        let actual_in = x.shape()[2];
+
+        let x = if actual_in < expected_in {
+            // Pad with zeros to match expected input size
+            let pad_size = expected_in - actual_in;
+            let padding = Array::zeros::<f32>(&[batch, seq_out, pad_size])?
+                .as_dtype(x.dtype())?;
+            ops::concatenate_axis(&[x, padding], 2)?
+        } else {
+            x
+        };
 
         // Project to d_model
         // Note: Keep output in input dtype (float32) to match Python parakeet-mlx
         // Python MLX keeps computation in float32 even with bfloat16 weights
         let out = self.out_proj.forward(&x)?;
+
         Ok(out)
     }
 
     pub fn output_length(&self, input_length: i32) -> i32 {
         let mut length = input_length;
         let num_stages = (self.factor as f64).log2() as i32;
+        let total_padding = if self.causal {
+            self.left_padding + self.right_padding
+        } else {
+            2 * self.padding
+        };
         for _ in 0..num_stages {
-            length = (length + 2 * self.padding - self.kernel_size) / self.stride + 1;
+            length = (length + total_padding - self.kernel_size) / self.stride + 1;
         }
         length
     }
@@ -208,6 +330,12 @@ impl Subsampling {
         // Expand to add channel dim: [batch, seq, feat_in, 1] (NHWC format)
         let mut x = ops::expand_dims(&process_x, -1)?;
 
+        // Apply causal padding if needed (must match batch forward path)
+        let (causal, left_pad, right_pad) = (self.causal, self.left_padding, self.right_padding);
+        if causal {
+            x = Self::apply_causal_padding(&x, left_pad, right_pad)?;
+        }
+
         // First conv + ReLU
         x = self.first_conv.forward(&x)?;
         x = nn::relu(&x)?;
@@ -218,21 +346,63 @@ impl Subsampling {
             .iter_mut()
             .zip(self.pointwise_convs.iter_mut())
         {
+            if causal {
+                x = Self::apply_causal_padding(&x, left_pad, right_pad)?;
+            }
             x = dw.forward(&x)?;
             x = pw.forward(&x)?;
             x = nn::relu(&x)?;
         }
 
-        // x shape should be: [batch, seq/factor, freq/factor, channels] in NHWC
-        // Transpose to [batch, seq/factor, channels, freq/factor]
-        let x = x.transpose_axes(&[0, 1, 3, 2])?;
-
+        // x is [B, T, F, C] in memory (NHWC format from our conv layers)
+        // We need to flatten to [B, T, C*F] where element [b,t,c*F+f] = input[b,t,f,c]
+        //
+        // Simply using transpose + reshape doesn't work in MLX because:
+        // - transpose creates a VIEW with different logical indices but same memory
+        // - reshape on a non-contiguous array doesn't copy data
+        //
+        // Solution: Use explicit gather to reorder elements correctly.
         let shape = x.shape();
         let batch = shape[0];
         let seq_out = shape[1];
+        let freq_dim = shape[2];    // F (after subsampling)
+        let channels = shape[3];    // C (256)
 
-        // Flatten to [batch, seq, channels * freq]
-        let x = x.reshape(&[batch, seq_out, -1])?;
+        // Our conv layers output [B, T, F, C] but NeMo expects [C*F] flattened order.
+        // Transpose axes and force physical copy via astype conversion.
+        mlx_rs::transforms::eval([&x])?;
+
+        // Reshape to [B*T, F, C]
+        let x_btfc = x.reshape(&[batch * seq_out, freq_dim, channels])?;
+
+        // Transpose to [B*T, C, F]
+        let x_btcf = x_btfc.transpose_axes(&[0, 2, 1])?;
+
+        // Force physical copy via dtype conversion
+        let x_btcf = x_btcf.as_dtype(mlx_rs::Dtype::Float32)?;
+        mlx_rs::transforms::eval([&x_btcf])?;
+        let x_btcf = x_btcf.as_dtype(x.dtype())?;
+        mlx_rs::transforms::eval([&x_btcf])?;
+
+        // Reshape to [B, T, C*F]
+        let x_flat = x_btcf.reshape(&[batch * seq_out, channels * freq_dim])?;
+        mlx_rs::transforms::eval([&x_flat])?;
+        let x = x_flat.reshape(&[batch, seq_out, -1])?;
+
+        // Check if we need to pad to match out_proj input size
+        // NeMo uses ceiling-based output calculation which differs from floor-based
+        let expected_in = self.out_proj.weight.shape()[1];
+        let actual_in = x.shape()[2];
+
+        let x = if actual_in < expected_in {
+            // Pad with zeros to match expected input size
+            let pad_size = expected_in - actual_in;
+            let padding = Array::zeros::<f32>(&[batch, seq_out, pad_size])?
+                .as_dtype(x.dtype())?;
+            ops::concatenate_axis(&[x, padding], 2)?
+        } else {
+            x
+        };
 
         // Project to d_model
         let out = self.out_proj.forward(&x)?;
@@ -337,6 +507,20 @@ impl Subsampling {
         // Load output projection
         let out_prefix = format!("{}.pre_encode.out", prefix);
         if let Some(w) = weights.get(&format!("{}.weight", out_prefix)) {
+            // Infer correct input dimension from loaded weights
+            // NeMo may use ceiling-based output calculation which differs from floor-based
+            // The weight shape is [out_features, in_features] for Linear
+            let weight_shape = w.shape();
+            let weight_in_features = weight_shape[1];
+
+            // Check if we need to rebuild out_proj with correct dimensions
+            let current_in_features = self.out_proj.weight.shape()[1];
+            if weight_in_features != current_in_features {
+                // Rebuild out_proj with correct input size
+                let out_features = weight_shape[0];
+                self.out_proj =
+                    nn::LinearBuilder::new(weight_in_features, out_features).build()?;
+            }
             self.out_proj.weight = mlx_rs::module::Param::new(w.clone());
         }
         if let Some(b) = weights.get(&format!("{}.bias", out_prefix)) {
@@ -369,6 +553,7 @@ mod tests {
             xscaling: false,
             subsampling_conv_chunking_factor: 1,
             att_context_size: None,
+            conv_norm_type: "batch_norm".to_string(),
         }
     }
 
@@ -404,7 +589,7 @@ mod tests {
 
         // Add more frames
         let x2 = Array::ones::<f32>(&[1, 10, 80]).unwrap();
-        let (out2, frames2) = sub.forward_streaming(&x2, &mut cache).unwrap();
+        let (_out2, frames2) = sub.forward_streaming(&x2, &mut cache).unwrap();
 
         // Now should produce output (buffered 2 + new 10 = 12 frames)
         assert!(frames2 > 0);

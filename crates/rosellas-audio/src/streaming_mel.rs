@@ -17,7 +17,7 @@
 use mlx_rs::{fft, ops, ops::indexing::IndexOp, Array, Dtype};
 use rosellas_core::{PreprocessConfig, Result};
 
-use crate::mlx_mel::MlxLogMelExtractor;
+use crate::mlx_mel::{MagnitudeMode, MlxLogMelExtractor};
 
 /// Number of mel bins (standard for ASR)
 const N_MELS: usize = 128;
@@ -89,8 +89,6 @@ pub struct AdaptiveNormalizer {
     /// Momentum for EMA after warmup (0.99 = slow adaptation)
     momentum: f64,
 
-    /// Whether debug output is enabled
-    debug: bool,
 }
 
 impl AdaptiveNormalizer {
@@ -110,7 +108,6 @@ impl AdaptiveNormalizer {
             frames_seen: 0,
             warmup_frames: 100,  // ~1 second at 10ms per frame
             momentum: 0.995,     // Very slow adaptation after warmup
-            debug: std::env::var("ROSELLAS_DEBUG").is_ok(),
         }
     }
 
@@ -136,16 +133,7 @@ impl AdaptiveNormalizer {
         // Get data as slice
         let mel_data: Vec<f32> = log_mel.as_slice().to_vec();
 
-        // Debug: input statistics
-        if self.debug && self.frames_seen % 50 == 0 {
-            let mean: f32 = mel_data.iter().sum::<f32>() / mel_data.len() as f32;
-            let min = mel_data.iter().cloned().fold(f32::INFINITY, f32::min);
-            let max = mel_data.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-            eprintln!("[DEBUG] AdaptiveNorm input: frames={}, mean={:.2}, min={:.2}, max={:.2}, total_seen={}",
-                     num_frames, mean, min, max, self.frames_seen);
-        }
-
-        // Normalize each frame and update running statistics
+        // Normalize each frame using fixed bootstrap statistics
         let mut normalized = vec![0.0f32; mel_data.len()];
 
         for frame in 0..num_frames {
@@ -164,23 +152,6 @@ impl AdaptiveNormalizer {
                 let std = self.bin_var[bin].sqrt().max(0.1);
                 normalized[idx] = ((val - mean) / std) as f32;
             }
-        }
-
-        // Debug: output statistics
-        if self.debug && (self.frames_seen - num_frames) % 50 == 0 {
-            let mean: f32 = normalized.iter().sum::<f32>() / normalized.len() as f32;
-            let min = normalized.iter().cloned().fold(f32::INFINITY, f32::min);
-            let max = normalized.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-
-            // Also show per-bin stat ranges
-            let bin_mean_min = self.bin_mean.iter().cloned().fold(f64::INFINITY, f64::min);
-            let bin_mean_max = self.bin_mean.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-            let bin_std_min = self.bin_var.iter().map(|v| v.sqrt()).fold(f64::INFINITY, f64::min);
-            let bin_std_max = self.bin_var.iter().map(|v| v.sqrt()).fold(f64::NEG_INFINITY, f64::max);
-
-            eprintln!("[DEBUG] AdaptiveNorm output: mean={:.2}, min={:.2}, max={:.2}", mean, min, max);
-            eprintln!("[DEBUG] Per-bin stats: mean=[{:.2}, {:.2}], std=[{:.2}, {:.2}]",
-                     bin_mean_min, bin_mean_max, bin_std_min, bin_std_max);
         }
 
         // Convert back to Array
@@ -245,6 +216,7 @@ pub struct StreamingMelExtractor {
     n_mels: usize,
     preemph: Option<f32>,
     mag_power: f32,
+    magnitude_mode: MagnitudeMode,
     #[allow(dead_code)]
     normalize_mode: String,
 
@@ -268,6 +240,11 @@ impl StreamingMelExtractor {
         // Build the batch extractor to get precomputed arrays
         let batch = MlxLogMelExtractor::new(config)?;
 
+        let magnitude_mode = match config.magnitude_mode.to_uppercase().as_str() {
+            "L2" => MagnitudeMode::L2,
+            _ => MagnitudeMode::L1,
+        };
+
         Ok(Self {
             n_fft: config.n_fft,
             hop_length: config.hop_samples(),
@@ -275,6 +252,7 @@ impl StreamingMelExtractor {
             n_mels: config.features,
             preemph: config.preemph,
             mag_power: config.mag_power,
+            magnitude_mode,
             normalize_mode: config.normalize.clone(),
             window: batch.window().clone(),
             mel_filterbank: batch.mel_filterbank().clone(),
@@ -410,9 +388,9 @@ impl StreamingMelExtractor {
 
     /// Extract mel frames from buffer, leaving overlap for next chunk.
     fn extract_frames(&mut self, dtype: Dtype) -> Result<Option<Array>> {
-        // Add reflect padding for first chunk
+        // Add zero padding for first chunk (matches batch zero_pad for STFT centering)
         let audio = if self.is_first_chunk {
-            self.reflect_pad_start()
+            self.zero_pad_start()
         } else {
             self.audio_buffer.clone()
         };
@@ -443,8 +421,11 @@ impl StreamingMelExtractor {
         let windowed = ops::multiply(&frames, &self.window)?;
         let fft_out = fft::rfft(&windowed, None, Some(-1))?;
 
-        // L1 magnitude
-        let magnitude = self.l1_magnitude(&fft_out)?;
+        // Compute magnitude based on mode
+        let magnitude = match self.magnitude_mode {
+            MagnitudeMode::L1 => self.l1_magnitude(&fft_out)?,
+            MagnitudeMode::L2 => self.l2_magnitude(&fft_out)?,
+        };
 
         // Apply power
         let power_spec = if (self.mag_power - 1.0).abs() > 1e-6 {
@@ -457,8 +438,8 @@ impl StreamingMelExtractor {
         let power_t = power_spec.transpose_axes(&[1, 0])?;
         let mel = ops::matmul(&self.mel_filterbank, &power_t)?;
 
-        // Log transform
-        let log_mel = ops::log(&ops::add(&mel, &Array::from_f32(1e-5))?)?;
+        // Log transform with NeMo's log zero guard (2^-24 ≈ 5.96e-8)
+        let log_mel = ops::log(&ops::add(&mel, &Array::from_f32(5.96e-8))?)?;
 
         // Apply adaptive per-bin normalization
         //
@@ -473,8 +454,17 @@ impl StreamingMelExtractor {
         // normalization while being suitable for streaming.
         let normalized = self.normalizer.normalize_frames(&log_mel)?;
 
-        // Transpose to [num_frames, n_mels] and add batch dimension
+        // Transpose to [num_frames, n_mels]
         let output = normalized.transpose_axes(&[1, 0])?;
+
+        // Make contiguous after transpose. MLX transpose creates a view with different
+        // strides, and as_slice() returns data in memory order, not logical order.
+        // ops::add(x, 0.0) does NOT correctly handle non-contiguous arrays!
+        // We must use flatten + reshape to force a proper contiguous copy.
+        let out_frames = output.shape()[0];
+        let out_mels = output.shape()[1];
+        let output = output.flatten(None, None)?.reshape(&[out_frames, out_mels])?;
+
         let output = ops::expand_dims(&output, 0)?;
         let output = output.as_dtype(dtype)?;
 
@@ -491,16 +481,14 @@ impl StreamingMelExtractor {
         Ok(Some(output))
     }
 
-    /// Reflect pad the start of the signal for first chunk.
-    fn reflect_pad_start(&self) -> Vec<f32> {
+    /// Zero pad the start of the signal for first chunk.
+    /// Matches batch extractor's zero_pad (NeMo center=True, pad_mode="constant").
+    fn zero_pad_start(&self) -> Vec<f32> {
         let padding = self.n_fft / 2;
         let mut result = Vec::with_capacity(self.audio_buffer.len() + padding);
 
-        // Reflect prefix: buffer[1:padding+1] reversed
-        let prefix_len = padding.min(self.audio_buffer.len().saturating_sub(1));
-        for i in (1..=prefix_len).rev() {
-            result.push(self.audio_buffer[i]);
-        }
+        // Zero prefix
+        result.extend(std::iter::repeat(0.0f32).take(padding));
 
         // Original audio
         result.extend_from_slice(&self.audio_buffer);
@@ -528,6 +516,29 @@ impl StreamingMelExtractor {
 
         ops::add(&reals, &imags).map_err(Into::into)
     }
+
+    /// L2 magnitude of complex FFT output: sqrt(real² + imag²).
+    fn l2_magnitude(&self, complex_arr: &Array) -> Result<Array> {
+        let shape = complex_arr.shape();
+        let new_shape: Vec<i32> = shape
+            .iter()
+            .take(shape.len() - 1)
+            .cloned()
+            .chain(std::iter::once(shape[shape.len() - 1] * 2))
+            .collect();
+
+        let as_float = complex_arr.view_dtype(Dtype::Float32)?;
+        let as_float = as_float.reshape(&new_shape)?;
+
+        use mlx_rs::ops::indexing::IntoStrideBy;
+        let reals = as_float.index((.., (..).stride_by(2)));
+        let imags = as_float.index((.., (1..).stride_by(2)));
+
+        let real_sq = ops::power(&reals, &Array::from_f32(2.0))?;
+        let imag_sq = ops::power(&imags, &Array::from_f32(2.0))?;
+        let sum_sq = ops::add(&real_sq, &imag_sq)?;
+        ops::sqrt(&sum_sq).map_err(Into::into)
+    }
 }
 
 #[cfg(test)]
@@ -541,13 +552,14 @@ mod tests {
             window_size: 0.025,
             window_stride: 0.01,
             window: "hann".to_string(),
-            features: 80,
+            features: 128,
             n_fft: 512,
             dither: 0.0,
             pad_to: 0,
             pad_value: 0.0,
             preemph: Some(0.97),
             mag_power: 2.0,
+            magnitude_mode: "L1".to_string(),
         }
     }
 

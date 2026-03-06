@@ -20,7 +20,7 @@ Rosellas is a native Rust implementation of NVIDIA's Parakeet ASR models, optimi
 
 ```bash
 # Clone the repository
-git clone https://github.com/example/rosellas
+git clone https://github.com/nickpaterno/rosellas
 cd rosellas
 
 # Build release binary

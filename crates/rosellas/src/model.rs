@@ -546,8 +546,29 @@ impl ParakeetBuilder {
     }
 
     pub fn build(self) -> Result<Parakeet> {
-        // Fetch model files
-        let (config_path, weights_path) = fetch_model(&self.model_id, self.cache_dir)?;
+        // Check if model_id is a local path
+        let local_path = PathBuf::from(&self.model_id);
+        let (config_path, weights_path) = if local_path.is_dir() {
+            // Load from local directory (e.g., converted nemotron model)
+            let config = local_path.join("config.json");
+            let weights = local_path.join("model.safetensors");
+            if !config.exists() {
+                return Err(rosellas_core::Error::Config(format!(
+                    "Config not found: {}",
+                    config.display()
+                )));
+            }
+            if !weights.exists() {
+                return Err(rosellas_core::Error::Config(format!(
+                    "Weights not found: {}",
+                    weights.display()
+                )));
+            }
+            (config, weights)
+        } else {
+            // Fetch from HuggingFace
+            fetch_model(&self.model_id, self.cache_dir)?
+        };
 
         // Load config
         let config = ModelConfig::load(&config_path)?;

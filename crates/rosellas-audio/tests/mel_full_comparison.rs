@@ -37,6 +37,7 @@ fn test_mel_features_match() -> Result<(), Box<dyn std::error::Error>> {
         pad_value: 0.0,
         preemph: Some(0.97),
         mag_power: 2.0,
+        magnitude_mode: "L1".to_string(),
     };
 
     let features = audio_to_features(&wav_path, &config, Dtype::Float32)?;

@@ -2,7 +2,7 @@ use mlx_rs::{builder::Builder, module::Module, nn, ops, Array, Dtype};
 use rosellas_core::{ConformerConfig, Result, WeightMap};
 
 use crate::attention::RelPosMultiHeadAttention;
-use crate::conv::ConvModule;
+use crate::conv::{ConvModule, ConvNormType};
 
 use super::FeedForward;
 
@@ -48,7 +48,14 @@ impl ConformerBlock {
             dtype,
         )?;
 
-        let conv_module = ConvModule::new(config.d_model, config.conv_kernel_size, 1, dtype)?;
+        let conv_norm_type = ConvNormType::from_str(&config.conv_norm_type);
+        let conv_module = ConvModule::with_norm_type(
+            config.d_model,
+            config.conv_kernel_size,
+            1,
+            dtype,
+            conv_norm_type,
+        )?;
 
         Ok(Self {
             d_model: config.d_model,
@@ -91,7 +98,9 @@ impl ConformerBlock {
         let x = ops::add(&x, &ff2_scaled)?;
 
         // Final LayerNorm
-        Ok(self.norm_out.forward(&x)?)
+        let out = self.norm_out.forward(&x)?;
+
+        Ok(out)
     }
 
     /// Streaming forward pass with attention and conv caching.
@@ -205,6 +214,7 @@ mod tests {
             xscaling: false,
             subsampling_conv_chunking_factor: 1,
             att_context_size: None,
+            conv_norm_type: "batch_norm".to_string(),
         }
     }
 

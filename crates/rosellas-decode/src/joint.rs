@@ -45,19 +45,11 @@ impl JointNetwork {
     /// Returns: [batch, enc_seq, pred_seq, num_classes] for full computation
     /// For greedy decoding: squeeze to [batch, num_classes]
     pub fn forward(&mut self, encoder_out: &Array, decoder_out: &Array) -> Result<Array> {
-        static mut FIRST_CALL: bool = true;
-
         // Project encoder output: [batch, enc_seq, joint_hidden]
         let enc = self.enc.forward(encoder_out)?;
 
         // Project decoder output: [batch, pred_seq, joint_hidden]
         let dec = self.pred.forward(decoder_out)?;
-
-        // Debug output on first call (disabled - dtype-dependent)
-        #[allow(unused_unsafe)]
-        unsafe {
-            let _ = FIRST_CALL;  // Suppress unused warning
-        }
 
         // Following Python: x = expand_dims(enc, 2) + expand_dims(pred, 1)
         // enc: [batch, enc_seq, hidden] -> [batch, enc_seq, 1, hidden]

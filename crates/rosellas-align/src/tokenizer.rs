@@ -12,6 +12,9 @@ pub fn decode_tokens(tokens: &[i32], vocabulary: &[String]) -> String {
 }
 
 /// Convert decoded tokens to aligned tokens with timing
+///
+/// Token IDs from the decoder map directly to vocabulary indices (0-based).
+/// Blank tokens are filtered out by the decoder before this function is called.
 pub fn to_aligned_tokens(
     tokens: &[DecodedToken],
     vocabulary: &[String],
@@ -20,6 +23,7 @@ pub fn to_aligned_tokens(
     tokens
         .iter()
         .map(|t| {
+            // Token IDs map directly to vocabulary indices
             let text = vocabulary
                 .get(t.id as usize)
                 .map(|s| s.replace('▁', " "))

@@ -15,7 +15,7 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/example/rosellas"
+repository = "https://github.com/nickpaterno/rosellas"
 rust-version = "1.85"
 
 [workspace.dependencies]
@@ -29,7 +29,7 @@ rosellas-stream = { path = "crates/rosellas-stream" }
 rosellas = { path = "crates/rosellas" }
 
 # MLX bindings
-mlx-rs = { version = "0.25.2", features = ["metal", "safetensors"] }
+mlx-rs = { version = "0.25.7", package = "pmetal-mlx-rs", features = ["metal", "safetensors"] }
 
 # Error handling
 thiserror = "2"
@@ -58,9 +58,6 @@ parking_lot = "0.12"
 
 # Benchmarking
 criterion = { version = "0.5", features = ["html_reports"] }
-
-[patch.crates-io]
-mlx-rs = { path = "/Users/nickpaterno/work/reference/mlx-rs/mlx-rs" }
 
 [profile.release]
 lto = true

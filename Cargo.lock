@@ -131,7 +131,7 @@ dependencies = [
  "bitflags 2.10.0",
  "cexpr",
  "clang-sys",
- "itertools 0.13.0",
+ "itertools 0.10.5",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -1129,15 +1129,6 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
-dependencies = [
- "either",
-]
-
-[[package]]
-name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285"
@@ -1281,7 +1272,9 @@ dependencies = [
 
 [[package]]
 name = "mlx-internal-macros"
-version = "0.25.2"
+version = "0.25.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a7c4444d624bf6b93db5cc22ebff4fdfa13593fd56154fe33b1f302a557c2c6"
 dependencies = [
  "darling",
  "itertools 0.14.0",
@@ -1292,45 +1285,14 @@ dependencies = [
 
 [[package]]
 name = "mlx-macros"
-version = "0.25.2"
+version = "0.25.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a819ee8b4434690572b6feb9c3ef0b6e90137e4190b340cf00150703b410aaf9"
 dependencies = [
  "darling",
  "proc-macro2",
  "quote",
  "syn",
-]
-
-[[package]]
-name = "mlx-rs"
-version = "0.25.2"
-dependencies = [
- "bytemuck",
- "dyn-clone",
- "half",
- "itertools 0.14.0",
- "libc",
- "mach-sys",
- "mlx-internal-macros",
- "mlx-macros",
- "mlx-sys",
- "num-complex",
- "num-traits",
- "num_enum",
- "parking_lot",
- "paste",
- "safetensors",
- "smallvec 1.15.1",
- "strum",
- "thiserror",
-]
-
-[[package]]
-name = "mlx-sys"
-version = "0.2.0"
-dependencies = [
- "bindgen",
- "cc",
- "cmake",
 ]
 
 [[package]]
@@ -1624,6 +1586,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "pmetal-mlx-rs"
+version = "0.25.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbfec183f3115a5a4542475671a4fb23fb2e5d8e4b668da0a15ac122098deca1"
+dependencies = [
+ "bytemuck",
+ "dyn-clone",
+ "half",
+ "itertools 0.14.0",
+ "libc",
+ "mach-sys",
+ "mlx-internal-macros",
+ "mlx-macros",
+ "num-complex",
+ "num-traits",
+ "num_enum",
+ "parking_lot",
+ "paste",
+ "pmetal-mlx-sys",
+ "safetensors",
+ "smallvec 1.15.1",
+ "strum",
+ "thiserror",
+]
+
+[[package]]
+name = "pmetal-mlx-sys"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ed70541570cb839c7e50ec2833079c5d8f52316bc16e8f810aad367aad935be"
+dependencies = [
+ "bindgen",
+ "cc",
+ "cmake",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1883,7 +1882,7 @@ name = "rosellas"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "mlx-rs",
+ "pmetal-mlx-rs",
  "rosellas-align",
  "rosellas-audio",
  "rosellas-core",
@@ -1908,9 +1907,9 @@ dependencies = [
 name = "rosellas-audio"
 version = "0.1.0"
 dependencies = [
- "mlx-rs",
  "ndarray",
  "ort",
+ "pmetal-mlx-rs",
  "rosellas-core",
  "rubato",
  "rustfft",
@@ -1924,7 +1923,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "mlx-rs",
+ "pmetal-mlx-rs",
  "rosellas",
  "rosellas-align",
  "rosellas-core",
@@ -1935,7 +1934,7 @@ name = "rosellas-core"
 version = "0.1.0"
 dependencies = [
  "hf-hub",
- "mlx-rs",
+ "pmetal-mlx-rs",
  "serde",
  "serde_json",
  "thiserror",
@@ -1947,7 +1946,7 @@ version = "0.1.0"
 dependencies = [
  "ahash",
  "criterion",
- "mlx-rs",
+ "pmetal-mlx-rs",
  "rayon",
  "rosellas-core",
  "smallvec 1.15.1",
@@ -1957,7 +1956,7 @@ dependencies = [
 name = "rosellas-nn"
 version = "0.1.0"
 dependencies = [
- "mlx-rs",
+ "pmetal-mlx-rs",
  "rosellas-core",
  "smallvec 1.15.1",
 ]
@@ -1966,8 +1965,8 @@ dependencies = [
 name = "rosellas-stream"
 version = "0.1.0"
 dependencies = [
- "mlx-rs",
  "parking_lot",
+ "pmetal-mlx-rs",
  "rosellas-align",
  "rosellas-core",
  "rosellas-decode",

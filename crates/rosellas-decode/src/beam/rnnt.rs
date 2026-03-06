@@ -15,7 +15,7 @@ use smallvec::SmallVec;
 use super::config::BeamSearchConfig;
 use super::hypothesis::{Hypothesis, HypothesisPool, SharedState};
 use super::lm::{fused_score_improved, fused_score_standard, LanguageModel, NoLm};
-use crate::{DecodedToken, DecodingResult, JointNetwork, PredictionNetwork, BLANK_ID};
+use crate::{DecodedToken, DecodingResult, JointNetwork, PredictionNetwork};
 
 /// RNN-T beam search decoder.
 ///
@@ -54,7 +54,7 @@ impl RnntBeamDecoder {
             prediction,
             joint,
             vocab_size: decoder_config.vocab_size,
-            blank_id: BLANK_ID,
+            blank_id: decoder_config.vocab_size,  // RNNT blank is always at vocab_size
             dtype,
         })
     }
@@ -250,8 +250,22 @@ impl RnntBeamDecoder {
     pub fn load_weights(&mut self, weights: &WeightMap, prefix: &str) -> Result<()> {
         self.prediction
             .load_weights(weights, &format!("{}.prediction", prefix))?;
-        self.joint
-            .load_weights(weights, &format!("{}.joint", prefix))?;
+
+        // Joint network weights - check both nested (decoder.joint.*) and root (joint.*)
+        // NeMo models typically have joint at root level
+        let nested_prefix = format!("{}.joint", prefix);
+        let nested_key = format!("{}.enc.weight", nested_prefix);
+        let root_key = "joint.enc.weight".to_string();
+
+        let joint_prefix = if weights.contains_key(&nested_key) {
+            nested_prefix
+        } else if weights.contains_key(&root_key) {
+            "joint".to_string()
+        } else {
+            nested_prefix
+        };
+
+        self.joint.load_weights(weights, &joint_prefix)?;
         Ok(())
     }
 }

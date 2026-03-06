@@ -228,7 +228,7 @@ impl LogMelExtractor {
                 for (w, p) in fb_row.iter().zip(power_spec.iter()) {
                     acc += w * p;
                 }
-                mel_vec[m] = (acc + 1e-5).ln();
+                mel_vec[m] = (acc + 5.96e-8).ln(); // NeMo's log zero guard (2^-24)
             }
 
             // Track max mel_before_log

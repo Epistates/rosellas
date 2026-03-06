@@ -53,6 +53,7 @@ fn test_subsampling_drift() -> Result<(), Box<dyn std::error::Error>> {
         xscaling: true,
         subsampling_conv_chunking_factor: 1,
         att_context_size: None,
+        conv_norm_type: "batch_norm".to_string(),
     };
 
     let mut model = Subsampling::new(&config, Dtype::Float32)?;

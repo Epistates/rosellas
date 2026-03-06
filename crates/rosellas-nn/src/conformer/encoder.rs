@@ -39,14 +39,24 @@ impl ConformerEncoder {
         let x = self.subsampling.forward(x)?;
 
         // Compute output lengths (for CTC/alignment purposes)
-        let input_len = x.shape()[1];
-        let lengths = Array::from_int(input_len);
+        let seq_len = x.shape()[1];
+        let lengths = Array::from_int(seq_len);
+
+        // Create attention context mask if model has limited attention.
+        // In NeMo, att_context_size: [-1, -1] means unlimited (no masking).
+        // Only apply mask when both values are >= 0.
+        let context_mask = match self.config.att_context_size {
+            Some([left_ctx, right_ctx]) if left_ctx >= 0 && right_ctx >= 0 => {
+                Some(self.create_context_mask(seq_len, left_ctx, right_ctx)?)
+            }
+            _ => mask.cloned(),
+        };
 
         // Apply conformer blocks
         // Note: Keep computation in input dtype (float32) to match Python parakeet-mlx
         let mut x = x;
-        for layer in &mut self.layers {
-            x = layer.forward(&x, mask)?;
+        for layer in self.layers.iter_mut() {
+            x = layer.forward(&x, context_mask.as_ref())?;
         }
 
         Ok((x, lengths))
@@ -54,6 +64,34 @@ impl ConformerEncoder {
 
     pub fn output_length(&self, input_length: i32) -> i32 {
         self.subsampling.output_length(input_length)
+    }
+
+    /// Create attention context mask for limited attention models.
+    ///
+    /// For streaming models with `att_context_size: [left, right]`, each position
+    /// can only attend to `left` positions before and `right` positions after.
+    ///
+    /// Returns additive mask where masked positions have large negative values.
+    fn create_context_mask(&self, seq_len: i32, left_ctx: i32, right_ctx: i32) -> Result<Array> {
+        // For each query position, create mask for key positions
+        // valid if: query_pos - left_ctx <= key_pos <= query_pos + right_ctx
+        // mask[q, k] = -inf if |q - k| > context or k < q - left_ctx or k > q + right_ctx
+
+        let mut mask_data = vec![0.0f32; (seq_len * seq_len) as usize];
+        let neg_inf = -1e9f32;
+
+        for q in 0..seq_len {
+            for k in 0..seq_len {
+                let diff = k - q;
+                // k is valid if: -left_ctx <= diff <= right_ctx
+                if diff < -left_ctx || diff > right_ctx {
+                    mask_data[(q * seq_len + k) as usize] = neg_inf;
+                }
+            }
+        }
+
+        let mask = Array::from_slice(&mask_data, &[1, seq_len, seq_len]);
+        Ok(mask)
     }
 
     pub fn d_model(&self) -> i32 {
@@ -81,16 +119,8 @@ impl ConformerEncoder {
         x: &Array,
         state: &mut EncoderStreamingState,
     ) -> Result<(Array, Array)> {
-        let debug = std::env::var("ROSELLAS_DEBUG").is_ok();
-        let input_mel_frames = x.shape()[1];
-
         // Subsampling with streaming cache (handles frame buffering)
         let (x, output_frames) = self.subsampling.forward_streaming(x, &mut state.subsampling_cache)?;
-
-        if debug {
-            eprintln!("[DEBUG] Subsampling: {} mel -> {} encoder frames (processed_mel={})",
-                     input_mel_frames, output_frames, state.subsampling_cache.processed_mel_frames);
-        }
 
         // If no output frames yet (buffering), return empty
         if output_frames == 0 {
@@ -106,24 +136,11 @@ impl ConformerEncoder {
         }
 
         let max_attn_cache = state.config.attention_context_size;
-        let num_layers = self.layers.len();
 
         // Process through conformer blocks with caching
         let mut x = x;
         for (i, layer) in self.layers.iter_mut().enumerate() {
             let cache = &mut state.layer_caches[i];
-
-            // Debug: check input to this layer
-            if debug && i == 0 {
-                let x_data: Vec<f32> = x.as_slice().to_vec();
-                let x_mean: f32 = x_data.iter().sum::<f32>() / x_data.len() as f32;
-                let x_max = x_data.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let x_min = x_data.iter().cloned().fold(f32::INFINITY, f32::min);
-                eprintln!("[DEBUG] Layer 0 input: shape={:?}, mean={:.4}, min={:.4}, max={:.4}",
-                         x.shape(), x_mean, x_min, x_max);
-                let attn_cache_frames = cache.attention.as_ref().map(|c| c.shape()[1]).unwrap_or(0);
-                eprintln!("[DEBUG] Layer 0 cache: attn_frames={}, max_attn={}", attn_cache_frames, max_attn_cache);
-            }
 
             let (output, new_attn_cache, new_conv_cache) = layer.forward_streaming(
                 &x,
@@ -131,16 +148,6 @@ impl ConformerEncoder {
                 cache.conv.as_ref(),
                 max_attn_cache,
             )?;
-
-            // Debug: check output of this layer
-            if debug && (i == 0 || i == num_layers - 1) {
-                let out_data: Vec<f32> = output.as_slice().to_vec();
-                let out_mean: f32 = out_data.iter().sum::<f32>() / out_data.len() as f32;
-                let out_max = out_data.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let out_min = out_data.iter().cloned().fold(f32::INFINITY, f32::min);
-                eprintln!("[DEBUG] Layer {} output: shape={:?}, mean={:.4}, min={:.4}, max={:.4}",
-                         i, output.shape(), out_mean, out_min, out_max);
-            }
 
             // Update cache for this layer
             cache.update(new_attn_cache, new_conv_cache);
@@ -213,6 +220,7 @@ mod tests {
             xscaling: false,
             subsampling_conv_chunking_factor: 1,
             att_context_size: None,
+            conv_norm_type: "batch_norm".to_string(),
         }
     }
 

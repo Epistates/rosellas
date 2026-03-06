@@ -30,6 +30,7 @@ fn compute_per_bin_statistics() -> Result<(), Box<dyn std::error::Error>> {
         pad_value: 0.0,
         preemph: Some(0.97),
         mag_power: 2.0,
+        magnitude_mode: "L1".to_string(),
     };
 
     // Load audio
@@ -37,7 +38,7 @@ fn compute_per_bin_statistics() -> Result<(), Box<dyn std::error::Error>> {
     println!("Audio duration: {:.2}s", audio.len() as f32 / config.sample_rate as f32);
 
     // Extract raw mel (before normalization)
-    let extractor = MlxLogMelExtractor::new(&config)?;
+    let _extractor = MlxLogMelExtractor::new(&config)?;
 
     // Get raw mel by temporarily using no normalization
     // Actually, let's compute stats from raw log-mel
