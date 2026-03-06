@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use hf_hub::api::sync::{Api, ApiBuilder, ApiRepo};
 use hf_hub::Repo;
+use hf_hub::api::sync::{Api, ApiBuilder, ApiRepo};
 
 use crate::Result;
 

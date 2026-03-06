@@ -1,6 +1,6 @@
-use std::path::PathBuf;
-use rosellas_core::weights::load_safetensors;
 use rosellas_audio::build_mel_filterbank;
+use rosellas_core::weights::load_safetensors;
+use std::path::PathBuf;
 
 #[test]
 fn test_mel_filterbank_drift() -> Result<(), Box<dyn std::error::Error>> {
@@ -29,12 +29,12 @@ fn test_mel_filterbank_drift() -> Result<(), Box<dyn std::error::Error>> {
 
     // Expected shape [80, 257]
     let expected_slice = expected.as_slice::<f32>();
-    
+
     assert_eq!(flat_rust.len(), expected_slice.len(), "Size mismatch");
 
     let mut max_diff = 0.0f32;
     let mut mean_diff = 0.0f32;
-    
+
     for (a, b) in flat_rust.iter().zip(expected_slice.iter()) {
         let diff = (a - b).abs();
         if diff > max_diff {

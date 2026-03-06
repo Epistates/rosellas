@@ -14,7 +14,7 @@ impl DecodedToken {
             id,
             frame,
             confidence,
-            duration_frames: 1,  // Default to 1 frame
+            duration_frames: 1, // Default to 1 frame
         }
     }
 

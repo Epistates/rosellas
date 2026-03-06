@@ -1,4 +1,4 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops, Array};
+use mlx_rs::{Array, builder::Builder, module::Module, nn, ops};
 use rosellas_core::{Result, WeightHelper, WeightMap};
 
 pub struct MultiHeadAttention {
@@ -73,8 +73,7 @@ impl MultiHeadAttention {
 
         // Reshape back: [batch, seq_len, d_model]
         let attn_output = attn_output.transpose_axes(&[0, 2, 1, 3])?;
-        let attn_output =
-            attn_output.reshape(&[batch, seq_len, self.num_heads * self.head_dim])?;
+        let attn_output = attn_output.reshape(&[batch, seq_len, self.num_heads * self.head_dim])?;
 
         Ok(self.out_proj.forward(&attn_output)?)
     }

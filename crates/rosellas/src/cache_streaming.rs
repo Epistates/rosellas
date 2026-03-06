@@ -25,7 +25,7 @@
 //!          Layer caches updated in-place
 //! ```
 
-use mlx_rs::{ops, ops::indexing::IndexOp, Array, Dtype};
+use mlx_rs::{Array, Dtype, ops, ops::indexing::IndexOp};
 use rosellas_align::AlignedToken;
 use rosellas_audio::{StreamingMelExtractor, VadConfig, VadEvent, VadProcessor};
 use rosellas_core::{ModelConfig, Result};
@@ -52,8 +52,8 @@ pub struct CacheStreamingConfig {
 impl Default for CacheStreamingConfig {
     fn default() -> Self {
         Self {
-            left_context_ms: 3000,  // 3 seconds of context
-            chunk_size_ms: 500,     // Process every 0.5 seconds
+            left_context_ms: 3000, // 3 seconds of context
+            chunk_size_ms: 500,    // Process every 0.5 seconds
             finalization_delay_frames: 10,
         }
     }
@@ -122,7 +122,12 @@ impl MelContextCache {
         let total_frames = combined.shape()[1] as usize;
         if total_frames > self.max_frames {
             let start = total_frames - self.max_frames;
-            debug_assert!(start < total_frames, "cache trim start {} >= total {}", start, total_frames);
+            debug_assert!(
+                start < total_frames,
+                "cache trim start {} >= total {}",
+                start,
+                total_frames
+            );
             self.buffer = Some(combined.index((.., start as i32.., ..)));
             self.cached_frames = self.max_frames;
         } else {
@@ -224,8 +229,8 @@ impl CacheStreamingSession {
 
         let hop = preprocess_config.hop_samples();
         let subsampling_factor = model_config.encoder.subsampling_factor as usize;
-        let frame_duration = (hop as f32 * subsampling_factor as f32)
-            / preprocess_config.sample_rate as f32;
+        let frame_duration =
+            (hop as f32 * subsampling_factor as f32) / preprocess_config.sample_rate as f32;
 
         // MEL frame duration (not encoder frame duration!)
         // The cache stores mel frames, which are hop_samples/sample_rate apart
@@ -283,7 +288,8 @@ impl CacheStreamingSession {
 
         // 4. Calculate how many output frames correspond to context
         // Use ceiling division to avoid leaking context into new output
-        let context_output_frames = (context_frames + self.subsampling_factor - 1) / self.subsampling_factor;
+        let context_output_frames =
+            (context_frames + self.subsampling_factor - 1) / self.subsampling_factor;
         let new_output_frames = total_output_frames.saturating_sub(context_output_frames);
 
         if new_output_frames == 0 {
@@ -294,13 +300,10 @@ impl CacheStreamingSession {
         debug_assert!(
             context_output_frames < total_output_frames,
             "context frames {} >= total {} when extracting new encoder output",
-            context_output_frames, total_output_frames
+            context_output_frames,
+            total_output_frames
         );
-        let new_encoder_output = encoder_output.index((
-            ..,
-            context_output_frames as i32..,
-            ..,
-        ));
+        let new_encoder_output = encoder_output.index((.., context_output_frames as i32.., ..));
 
         // 6. Decode with persistent LSTM state
         let (new_tokens, new_state, _) = self.decoder.decode_chunk(
@@ -330,15 +333,13 @@ impl CacheStreamingSession {
             let (encoder_output, _) = self.encoder.forward(&mel_with_context, None)?;
 
             let total_output_frames = encoder_output.shape()[1] as usize;
-            let context_output_frames = (context_frames + self.subsampling_factor - 1) / self.subsampling_factor;
+            let context_output_frames =
+                (context_frames + self.subsampling_factor - 1) / self.subsampling_factor;
             let new_output_frames = total_output_frames.saturating_sub(context_output_frames);
 
             if new_output_frames > 0 {
-                let new_encoder_output = encoder_output.index((
-                    ..,
-                    context_output_frames as i32..,
-                    ..,
-                ));
+                let new_encoder_output =
+                    encoder_output.index((.., context_output_frames as i32.., ..));
 
                 let (new_tokens, _, _) = self.decoder.decode_chunk(
                     &new_encoder_output,
@@ -386,7 +387,9 @@ impl CacheStreamingSession {
         let delay = self.config.finalization_delay_frames;
         let current_frame = self.total_encoder_frames;
 
-        let new_finalized = self.all_tokens.iter()
+        let new_finalized = self
+            .all_tokens
+            .iter()
             .skip(self.finalized_count)
             .take_while(|t| (current_frame - t.frame) as usize >= delay)
             .count();
@@ -401,9 +404,7 @@ impl CacheStreamingSession {
         let finalized = self.decoded_to_aligned(finalized_decoded);
         let partial = self.decoded_to_aligned(partial_decoded);
 
-        let finalized_text: String = finalized.iter()
-            .map(|t| t.text.as_str())
-            .collect();
+        let finalized_text: String = finalized.iter().map(|t| t.text.as_str()).collect();
 
         let partial_text = format!(
             "{}{}",
@@ -422,9 +423,11 @@ impl CacheStreamingSession {
     }
 
     fn decoded_to_aligned(&self, tokens: &[DecodedToken]) -> Vec<AlignedToken> {
-        tokens.iter()
+        tokens
+            .iter()
             .map(|t| {
-                let text = self.vocabulary
+                let text = self
+                    .vocabulary
                     .get(t.id as usize)
                     .cloned()
                     .unwrap_or_else(|| format!("<{}>", t.id));
@@ -554,8 +557,8 @@ impl EncoderCacheStreamingSession {
 
         let hop = preprocess_config.hop_samples();
         let subsampling_factor = model_config.encoder.subsampling_factor as usize;
-        let frame_duration = (hop as f32 * subsampling_factor as f32)
-            / preprocess_config.sample_rate as f32;
+        let frame_duration =
+            (hop as f32 * subsampling_factor as f32) / preprocess_config.sample_rate as f32;
 
         // Create streaming config
         let streaming_config = config.to_streaming_config(model_config.encoder.conv_kernel_size);
@@ -614,7 +617,9 @@ impl EncoderCacheStreamingSession {
         // No additional normalization needed for encoder-cache mode.
 
         // 2. Run encoder with streaming state (handles caching internally)
-        let (encoder_output, _) = self.encoder.forward_streaming(&mel_chunk, &mut self.encoder_state)?;
+        let (encoder_output, _) = self
+            .encoder
+            .forward_streaming(&mel_chunk, &mut self.encoder_state)?;
 
         let new_output_frames = encoder_output.shape()[1];
 
@@ -646,7 +651,9 @@ impl EncoderCacheStreamingSession {
     pub fn finalize(&mut self) -> Result<CacheStreamingUpdate> {
         // Flush remaining mel frames
         if let Some(mel_chunk) = self.mel_extractor.flush(Dtype::Float32)? {
-            let (encoder_output, _) = self.encoder.forward_streaming(&mel_chunk, &mut self.encoder_state)?;
+            let (encoder_output, _) = self
+                .encoder
+                .forward_streaming(&mel_chunk, &mut self.encoder_state)?;
 
             let new_output_frames = encoder_output.shape()[1];
             if new_output_frames > 0 {
@@ -701,7 +708,9 @@ impl EncoderCacheStreamingSession {
         let delay = self.config.finalization_delay_frames;
         let current_frame = self.total_encoder_frames;
 
-        let new_finalized = self.all_tokens.iter()
+        let new_finalized = self
+            .all_tokens
+            .iter()
             .skip(self.finalized_count)
             .take_while(|t| (current_frame - t.frame) as usize >= delay)
             .count();
@@ -716,9 +725,7 @@ impl EncoderCacheStreamingSession {
         let finalized = self.decoded_to_aligned(finalized_decoded);
         let partial = self.decoded_to_aligned(partial_decoded);
 
-        let finalized_text: String = finalized.iter()
-            .map(|t| t.text.as_str())
-            .collect();
+        let finalized_text: String = finalized.iter().map(|t| t.text.as_str()).collect();
 
         let partial_text = format!(
             "{}{}",
@@ -737,9 +744,11 @@ impl EncoderCacheStreamingSession {
     }
 
     fn decoded_to_aligned(&self, tokens: &[DecodedToken]) -> Vec<AlignedToken> {
-        tokens.iter()
+        tokens
+            .iter()
             .map(|t| {
-                let text = self.vocabulary
+                let text = self
+                    .vocabulary
                     .get(t.id as usize)
                     .cloned()
                     .unwrap_or_else(|| format!("<{}>", t.id));
@@ -1047,15 +1056,23 @@ pub struct TimestampedToken {
 impl TimestampedToken {
     /// Check if this token is a sentence-ending punctuation
     pub fn is_sentence_end(&self) -> bool {
-        self.text.ends_with('.') || self.text.ends_with('?') || self.text.ends_with('!')
-            || self.text == "." || self.text == "?" || self.text == "!"
+        self.text.ends_with('.')
+            || self.text.ends_with('?')
+            || self.text.ends_with('!')
+            || self.text == "."
+            || self.text == "?"
+            || self.text == "!"
     }
 
     /// Check if this token starts with a plosive consonant (good timing anchor)
     pub fn starts_with_plosive(&self) -> bool {
         let text = self.text.trim_start_matches('▁').to_lowercase();
-        text.starts_with('p') || text.starts_with('t') || text.starts_with('k')
-            || text.starts_with('b') || text.starts_with('d') || text.starts_with('g')
+        text.starts_with('p')
+            || text.starts_with('t')
+            || text.starts_with('k')
+            || text.starts_with('b')
+            || text.starts_with('d')
+            || text.starts_with('g')
     }
 
     /// Calculate anchor confidence (0-1, higher = better anchor)
@@ -1091,7 +1108,6 @@ pub struct VerifiedStreamingConfig {
     // =========================================================================
     // VAD configuration
     // =========================================================================
-
     /// Voice Activity Detection configuration.
     /// VAD events drive all segmentation decisions:
     /// - SpeechStart → begin utterance tracking
@@ -1103,7 +1119,6 @@ pub struct VerifiedStreamingConfig {
     // =========================================================================
     // Greedy (live preview) settings
     // =========================================================================
-
     /// Greedy window size in milliseconds (default: 10000ms).
     /// Larger window = more context = better accuracy.
     pub greedy_window_ms: u32,
@@ -1118,7 +1133,6 @@ pub struct VerifiedStreamingConfig {
     // =========================================================================
     // Speech boundary triggers
     // =========================================================================
-
     /// Process stable immediately on SpeechEnd (default: true).
     /// Natural segmentation at speech boundaries.
     pub stable_on_speech_end: bool,
@@ -1130,7 +1144,6 @@ pub struct VerifiedStreamingConfig {
     // =========================================================================
     // Safety limits
     // =========================================================================
-
     /// Maximum audio to accumulate before forcing stable (default: 45000ms).
     /// Safety limit to prevent unbounded memory growth during long speech.
     pub max_accumulate_ms: u32,
@@ -1143,7 +1156,6 @@ pub struct VerifiedStreamingConfig {
     // =========================================================================
     // Utterance-based rescan and pruning
     // =========================================================================
-
     /// Trigger rescan after N utterances (default: 3).
     /// More responsive than time-based rescan for correcting drift.
     pub rescan_after_utterances: u32,
@@ -1168,25 +1180,25 @@ impl Default for VerifiedStreamingConfig {
         // - min_silence_ms: 400ms for reasonable pause detection
         let responsive_vad = VadConfig {
             threshold: 0.5,
-            min_speech_ms: 100,   // Faster speech detection (was 250)
-            min_silence_ms: 400,  // Slightly faster silence detection (was 500)
+            min_speech_ms: 100,  // Faster speech detection (was 250)
+            min_silence_ms: 400, // Slightly faster silence detection (was 500)
             frame_size: 256,
         };
 
         Self {
             vad: responsive_vad,
             greedy_window_ms: 10000,
-            greedy_interval_ms: 300,  // More frequent updates (was 500)
+            greedy_interval_ms: 300, // More frequent updates (was 500)
             skip_greedy_in_silence: true,
             stable_on_speech_end: true,
-            min_stable_audio_ms: 200,  // Low threshold to catch short words like "Cool", "Yes" (was 400)
+            min_stable_audio_ms: 200, // Low threshold to catch short words like "Cool", "Yes" (was 400)
             max_accumulate_ms: 45000,
-            rescan_interval_ms: 120000,  // 2 min - SpeechEnd handles most rescans
+            rescan_interval_ms: 120000, // 2 min - SpeechEnd handles most rescans
             // Utterance-based rescan and pruning
-            rescan_after_utterances: 3,           // Rescan after every 3 utterances
-            min_stable_rescans_for_prune: 2,      // Need 2 stable rescans before pruning
-            prune_safety_margin_ms: 5000,         // Keep 5s of audio after stable point
-            enable_pruning: false,                // Disabled until fully tested
+            rescan_after_utterances: 3, // Rescan after every 3 utterances
+            min_stable_rescans_for_prune: 2, // Need 2 stable rescans before pruning
+            prune_safety_margin_ms: 5000, // Keep 5s of audio after stable point
+            enable_pruning: false,      // Disabled until fully tested
         }
     }
 }
@@ -1203,10 +1215,10 @@ impl VerifiedStreamingConfig {
             min_stable_audio_ms: 300,
             max_accumulate_ms: 30000,
             rescan_interval_ms: 90000,
-            rescan_after_utterances: 2,           // More frequent rescans
+            rescan_after_utterances: 2, // More frequent rescans
             min_stable_rescans_for_prune: 2,
-            prune_safety_margin_ms: 3000,         // Smaller safety margin
-            enable_pruning: false,                // Disabled until fully tested
+            prune_safety_margin_ms: 3000, // Smaller safety margin
+            enable_pruning: false,        // Disabled until fully tested
         }
     }
 
@@ -1220,11 +1232,11 @@ impl VerifiedStreamingConfig {
             stable_on_speech_end: true,
             min_stable_audio_ms: 1000,
             max_accumulate_ms: 60000,
-            rescan_interval_ms: 180000,  // 3 min
-            rescan_after_utterances: 5,           // Less frequent rescans
-            min_stable_rescans_for_prune: 3,      // More conservative pruning
-            prune_safety_margin_ms: 10000,        // Larger safety margin
-            enable_pruning: false,                // Disabled until fully tested
+            rescan_interval_ms: 180000,      // 3 min
+            rescan_after_utterances: 5,      // Less frequent rescans
+            min_stable_rescans_for_prune: 3, // More conservative pruning
+            prune_safety_margin_ms: 10000,   // Larger safety margin
+            enable_pruning: false,           // Disabled until fully tested
         }
     }
 
@@ -1287,10 +1299,10 @@ pub struct VerifiedStreamingSession {
     sample_rate: u32,
 
     // Audio buffers
-    complete_audio: Vec<f32>,    // Full audio from audio_base_samples to now
-    audio_base_samples: usize,   // Samples trimmed from start (for timestamp calc)
-    working_audio: Vec<f32>,     // Audio from last stable frontier
-    greedy_buffer: Vec<f32>,     // Rolling window for greedy preview
+    complete_audio: Vec<f32>,  // Full audio from audio_base_samples to now
+    audio_base_samples: usize, // Samples trimmed from start (for timestamp calc)
+    working_audio: Vec<f32>,   // Audio from last stable frontier
+    greedy_buffer: Vec<f32>,   // Rolling window for greedy preview
 
     // Timing
     total_samples: usize,
@@ -1325,7 +1337,7 @@ pub struct VerifiedStreamingSession {
 
     // Pre-roll buffer: captures audio right before SpeechStart to avoid missing word beginnings
     pre_roll_buffer: Vec<f32>,
-    pre_roll_samples: usize,  // How many samples to keep (e.g., 500ms)
+    pre_roll_samples: usize, // How many samples to keep (e.g., 500ms)
 
     // Speech regions for finalize: (start_sample, end_sample) of each utterance
     speech_regions: Vec<(usize, usize)>,
@@ -1346,9 +1358,9 @@ pub struct VerifiedStreamingSession {
     utterances_since_rescan: u32,
 
     // Stability tracking for pruning
-    stable_frontier_ms: u32,              // Timestamp up to which content is confirmed stable
-    previous_rescan_tokens: Vec<TimestampedToken>,  // For comparing rescans
-    consecutive_stable_rescans: u32,      // How many rescans confirmed same content
+    stable_frontier_ms: u32, // Timestamp up to which content is confirmed stable
+    previous_rescan_tokens: Vec<TimestampedToken>, // For comparing rescans
+    consecutive_stable_rescans: u32, // How many rescans confirmed same content
 }
 
 impl VerifiedStreamingSession {
@@ -1365,13 +1377,18 @@ impl VerifiedStreamingSession {
         // Frame duration for timestamp conversion
         let subsampling_factor = model_config.encoder.subsampling_factor as usize;
         let hop_length = model_config.preprocessor.hop_samples();
-        let frame_duration_ms = (hop_length * subsampling_factor) as f32 * 1000.0 / sample_rate as f32;
+        let frame_duration_ms =
+            (hop_length * subsampling_factor) as f32 * 1000.0 / sample_rate as f32;
 
         // Convert config to samples
-        let greedy_interval_samples = (config.greedy_interval_ms as usize * sample_rate as usize) / 1000;
-        let max_accumulate_samples = (config.max_accumulate_ms as usize * sample_rate as usize) / 1000;
-        let rescan_interval_samples = (config.rescan_interval_ms as usize * sample_rate as usize) / 1000;
-        let min_stable_samples = (config.min_stable_audio_ms as usize * sample_rate as usize) / 1000;
+        let greedy_interval_samples =
+            (config.greedy_interval_ms as usize * sample_rate as usize) / 1000;
+        let max_accumulate_samples =
+            (config.max_accumulate_ms as usize * sample_rate as usize) / 1000;
+        let rescan_interval_samples =
+            (config.rescan_interval_ms as usize * sample_rate as usize) / 1000;
+        let min_stable_samples =
+            (config.min_stable_audio_ms as usize * sample_rate as usize) / 1000;
 
         // Initialize VAD (required)
         let vad = VadProcessor::new(config.vad.clone())?;
@@ -1387,7 +1404,7 @@ impl VerifiedStreamingSession {
             complete_audio: Vec::with_capacity(sample_rate as usize * 60),
             audio_base_samples: 0,
             working_audio: Vec::with_capacity(sample_rate as usize * 60),
-            greedy_buffer: Vec::with_capacity(sample_rate as usize * 30),  // Up to 30s utterance
+            greedy_buffer: Vec::with_capacity(sample_rate as usize * 30), // Up to 30s utterance
             // Timing
             total_samples: 0,
             frontier_samples: 0,
@@ -1416,7 +1433,7 @@ impl VerifiedStreamingSession {
             // Pre-roll buffer: 2000ms to catch word starts before VAD triggers
             // (VAD can have significant latency, so 500ms wasn't enough)
             pre_roll_buffer: Vec::with_capacity(sample_rate as usize * 2),
-            pre_roll_samples: sample_rate as usize * 2,  // 2000ms
+            pre_roll_samples: sample_rate as usize * 2, // 2000ms
             // Speech regions for finalize
             speech_regions: Vec::new(),
             // Silence tracking
@@ -1455,7 +1472,7 @@ impl VerifiedStreamingSession {
         // Process ALL events to catch SpeechStart/SpeechEnd transitions that might
         // occur in the middle of a large audio chunk
         let vad_events = self.vad.process(samples);
-        let mut speech_ended_in_chunk = false;  // Track if SpeechEnd occurred (not just last event)
+        let mut speech_ended_in_chunk = false; // Track if SpeechEnd occurred (not just last event)
 
         for event in &vad_events {
             // Handle state transitions for ALL events
@@ -1467,7 +1484,7 @@ impl VerifiedStreamingSession {
                         // First speech ever: use ALL audio from start (not just pre-roll)
                         // This captures speech that occurred before VAD triggered
                         self.first_speech_seen = true;
-                        self.utterance_start_samples = 0;  // Start from beginning
+                        self.utterance_start_samples = 0; // Start from beginning
                         // DON'T clear greedy_buffer - let it accumulate continuously
                         // Instead, ensure it has all audio from start
                         if self.greedy_buffer.is_empty() {
@@ -1476,7 +1493,6 @@ impl VerifiedStreamingSession {
                             // Otherwise we'd immediately trim the beginning and lose early speech
                             self.skip_next_trim = true;
                         }
-
                     } else {
                         // Subsequent speech: DON'T clear greedy buffer!
                         // Let timestamps define boundaries, not VAD events.
@@ -1485,9 +1501,8 @@ impl VerifiedStreamingSession {
                         let pre_roll_start = self.total_samples.saturating_sub(pre_roll_len);
 
                         // Get the end of the last recorded region to avoid overlap
-                        let last_region_end = self.speech_regions.last()
-                            .map(|(_, end)| *end)
-                            .unwrap_or(0);
+                        let last_region_end =
+                            self.speech_regions.last().map(|(_, end)| *end).unwrap_or(0);
 
                         // Start from pre-roll or last region end, whichever is later
                         self.utterance_start_samples = pre_roll_start.max(last_region_end);
@@ -1498,12 +1513,13 @@ impl VerifiedStreamingSession {
                 }
                 VadEvent::SpeechEnd => {
                     self.in_utterance = false;
-                    speech_ended_in_chunk = true;  // Mark that SpeechEnd occurred
+                    speech_ended_in_chunk = true; // Mark that SpeechEnd occurred
 
                     // Record this speech region for finalize
                     let region_end = self.total_samples;
                     if region_end > self.utterance_start_samples {
-                        self.speech_regions.push((self.utterance_start_samples, region_end));
+                        self.speech_regions
+                            .push((self.utterance_start_samples, region_end));
                         // Track utterances for rescan trigger
                         self.utterances_since_rescan += 1;
                     }
@@ -1517,8 +1533,7 @@ impl VerifiedStreamingSession {
                         }
                     }
                 }
-                VadEvent::Speaking { .. } => {
-                }
+                VadEvent::Speaking { .. } => {}
                 VadEvent::Silent => { /* Don't spam silence */ }
             }
         }
@@ -1528,8 +1543,8 @@ impl VerifiedStreamingSession {
         }
 
         // Add to ALL buffers
-        self.complete_audio.extend_from_slice(samples);  // For rescans
-        self.working_audio.extend_from_slice(samples);   // From last stable frontier
+        self.complete_audio.extend_from_slice(samples); // For rescans
+        self.working_audio.extend_from_slice(samples); // From last stable frontier
         self.total_samples += samples.len();
 
         // Always maintain pre-roll buffer (rolling window of recent audio)
@@ -1598,14 +1613,14 @@ impl VerifiedStreamingSession {
         // 2. Periodic interval - safety fallback for long recordings without speech ends
         let samples_since_rescan = self.total_samples - self.last_rescan_samples;
         let utterance_rescan = self.utterances_since_rescan >= self.config.rescan_after_utterances
-            && self.complete_audio.len() >= self.sample_rate as usize * 2;  // At least 2s
+            && self.complete_audio.len() >= self.sample_rate as usize * 2; // At least 2s
         let periodic_rescan = samples_since_rescan >= self.rescan_interval_samples
-            && self.complete_audio.len() >= self.sample_rate as usize * 5;  // At least 5s
+            && self.complete_audio.len() >= self.sample_rate as usize * 5; // At least 5s
 
         if utterance_rescan || periodic_rescan {
             self.full_rescan()?;
             self.last_rescan_samples = self.total_samples;
-            self.utterances_since_rescan = 0;  // Reset utterance counter
+            self.utterances_since_rescan = 0; // Reset utterance counter
             return Ok(self.build_update(start.elapsed().as_secs_f32() * 1000.0));
         }
 
@@ -1615,7 +1630,7 @@ impl VerifiedStreamingSession {
         let greedy_samples_since_last = self.total_samples - self.last_greedy_samples;
         // 500ms minimum audio for greedy (was 1s which delayed initial response too much)
         // 500ms is enough context for the model to produce reasonable output
-        let min_greedy_samples = self.sample_rate as usize / 2;  // 500ms minimum
+        let min_greedy_samples = self.sample_rate as usize / 2; // 500ms minimum
         let has_greedy_audio = self.greedy_buffer.len() >= min_greedy_samples;
 
         // Run greedy during speech OR during brief silence if we have audio
@@ -1671,7 +1686,8 @@ impl VerifiedStreamingSession {
             .filter_map(|t| {
                 let text = self.vocab_text(t.id)?;
                 let frame_start_ms = (t.frame as f32 * self.frame_duration_ms) as u32;
-                let frame_end_ms = frame_start_ms + (t.duration_frames.max(1) as f32 * self.frame_duration_ms) as u32;
+                let frame_end_ms = frame_start_ms
+                    + (t.duration_frames.max(1) as f32 * self.frame_duration_ms) as u32;
 
                 let mut token = TimestampedToken {
                     id: t.id,
@@ -1716,7 +1732,9 @@ impl VerifiedStreamingSession {
 
         // Check if we have unconfirmed audio to process
         // complete_audio starts at audio_base_samples, so index relative to that
-        let unconfirmed_start = self.confirmed_samples.saturating_sub(self.audio_base_samples);
+        let unconfirmed_start = self
+            .confirmed_samples
+            .saturating_sub(self.audio_base_samples);
         let unconfirmed_audio = if unconfirmed_start < self.complete_audio.len() {
             &self.complete_audio[unconfirmed_start..]
         } else {
@@ -1749,14 +1767,15 @@ impl VerifiedStreamingSession {
                     return None;
                 }
                 let frame_start_ms = (t.frame as f32 * self.frame_duration_ms) as u32;
-                let frame_end_ms = frame_start_ms + (t.duration_frames as f32 * self.frame_duration_ms) as u32;
+                let frame_end_ms =
+                    frame_start_ms + (t.duration_frames as f32 * self.frame_duration_ms) as u32;
                 let mut token = TimestampedToken {
                     id: t.id,
                     text,
-                    abs_start_ms: offset_ms + frame_start_ms,  // Offset from confirmed end
+                    abs_start_ms: offset_ms + frame_start_ms, // Offset from confirmed end
                     abs_end_ms: offset_ms + frame_end_ms,
                     confidence: t.confidence,
-                    verified: true,  // Rescan = highest quality
+                    verified: true, // Rescan = highest quality
                     source: TokenSource::Rescan,
                     is_anchor: false,
                     revisions: Vec::new(),
@@ -1814,7 +1833,11 @@ impl VerifiedStreamingSession {
         let mut stable_token_count = 0;
         let mut stable_end_ms = 0u32;
 
-        for (old, new) in self.previous_rescan_tokens.iter().zip(self.verified_tokens.iter()) {
+        for (old, new) in self
+            .previous_rescan_tokens
+            .iter()
+            .zip(self.verified_tokens.iter())
+        {
             // Check text matches exactly
             if old.text != new.text {
                 break;
@@ -1830,7 +1853,14 @@ impl VerifiedStreamingSession {
         }
 
         // If this rescan matches previous (at least as many stable tokens)
-        if stable_token_count > 0 && stable_token_count >= self.previous_rescan_tokens.len().min(self.verified_tokens.len()) / 2 {
+        if stable_token_count > 0
+            && stable_token_count
+                >= self
+                    .previous_rescan_tokens
+                    .len()
+                    .min(self.verified_tokens.len())
+                    / 2
+        {
             self.consecutive_stable_rescans += 1;
         } else if !self.previous_rescan_tokens.is_empty() {
             // Content changed - reset stability counter
@@ -1891,7 +1921,8 @@ impl VerifiedStreamingSession {
         self.audio_base_samples = prune_point_samples;
 
         // Also prune speech_regions that are now before our base
-        self.speech_regions.retain(|(_start, end)| *end > prune_point_samples);
+        self.speech_regions
+            .retain(|(_start, end)| *end > prune_point_samples);
 
         // Update confirmed_samples if it was pruned
         if self.confirmed_samples < prune_point_samples {
@@ -1924,7 +1955,8 @@ impl VerifiedStreamingSession {
             .filter_map(|t| {
                 let text = self.vocab_text(t.id)?;
                 let frame_start_ms = (t.frame as f32 * self.frame_duration_ms) as u32;
-                let frame_end_ms = frame_start_ms + (t.duration_frames.max(1) as f32 * self.frame_duration_ms) as u32;
+                let frame_end_ms = frame_start_ms
+                    + (t.duration_frames.max(1) as f32 * self.frame_duration_ms) as u32;
 
                 let mut token = TimestampedToken {
                     id: t.id,
@@ -1956,11 +1988,14 @@ impl VerifiedStreamingSession {
         if !meaningful_tokens.is_empty() {
             // Find the last SENTENCE-ENDING token (., ?, !) for natural segmentation
             // Check both ends_with (for attached punctuation) and exact match (for standalone punctuation)
-            let sentence_end_idx = meaningful_tokens.iter()
-                .rposition(|t| {
-                    t.text.ends_with('.') || t.text.ends_with('?') || t.text.ends_with('!')
-                    || t.text == "." || t.text == "?" || t.text == "!"
-                });
+            let sentence_end_idx = meaningful_tokens.iter().rposition(|t| {
+                t.text.ends_with('.')
+                    || t.text.ends_with('?')
+                    || t.text.ends_with('!')
+                    || t.text == "."
+                    || t.text == "?"
+                    || t.text == "!"
+            });
 
             if let Some(idx) = sentence_end_idx {
                 // Natural sentence boundary found - verify up to there
@@ -1968,14 +2003,15 @@ impl VerifiedStreamingSession {
                 let frontier_ms = tokens_to_verify.last().map(|t| t.abs_end_ms).unwrap_or(0);
 
                 // Check if we have actual speech content (not just dots/punctuation)
-                let has_speech = tokens_to_verify.iter().any(|t| {
-                    t.text.chars().any(|c| c.is_alphabetic())
-                });
+                let has_speech = tokens_to_verify
+                    .iter()
+                    .any(|t| t.text.chars().any(|c| c.is_alphabetic()));
 
                 if has_speech {
                     // Find the last WORD token (not punctuation) for frontier
                     // This prevents advancing past speech that follows punctuation
-                    let last_word_end = tokens_to_verify.iter()
+                    let last_word_end = tokens_to_verify
+                        .iter()
                         .filter(|t| t.text.chars().any(|c| c.is_alphabetic()))
                         .map(|t| t.abs_end_ms)
                         .max()
@@ -1984,7 +2020,8 @@ impl VerifiedStreamingSession {
                     // CONFIRMED FRONTIER UPDATE:
                     // This sentence boundary is now confirmed - we never need to reprocess this audio
                     let confirmed_end_ms = frontier_ms;
-                    let new_confirmed_samples = (confirmed_end_ms as usize * self.sample_rate as usize) / 1000;
+                    let new_confirmed_samples =
+                        (confirmed_end_ms as usize * self.sample_rate as usize) / 1000;
 
                     if new_confirmed_samples > self.confirmed_samples {
                         // Move these tokens to confirmed (they're final)
@@ -2084,7 +2121,8 @@ impl VerifiedStreamingSession {
         for (region_start, region_end) in &regions {
             // Extract audio for this region
             let audio_start = region_start.saturating_sub(self.audio_base_samples);
-            let audio_end = region_end.saturating_sub(self.audio_base_samples)
+            let audio_end = region_end
+                .saturating_sub(self.audio_base_samples)
                 .min(self.complete_audio.len());
 
             if audio_start >= audio_end || audio_start >= self.complete_audio.len() {
@@ -2121,7 +2159,8 @@ impl VerifiedStreamingSession {
                 }
 
                 let frame_start_ms = (t.frame as f32 * self.frame_duration_ms) as u32;
-                let frame_end_ms = frame_start_ms + (t.duration_frames.max(1) as f32 * self.frame_duration_ms) as u32;
+                let frame_end_ms = frame_start_ms
+                    + (t.duration_frames.max(1) as f32 * self.frame_duration_ms) as u32;
 
                 all_tokens.push(TimestampedToken {
                     id: t.id,
@@ -2200,15 +2239,16 @@ impl VerifiedStreamingSession {
         // Convert sentencepiece word boundary to space and clean up dots
         let cleanup = |s: &str| -> String {
             s.replace('▁', " ")
-             .replace("...", " ")  // Remove ellipsis
-             .replace("..", " ")
-             .split_whitespace()
-             .filter(|w| !w.chars().all(|c| c == '.'))  // Remove dot-only words
-             .collect::<Vec<_>>()
-             .join(" ")
+                .replace("...", " ") // Remove ellipsis
+                .replace("..", " ")
+                .split_whitespace()
+                .filter(|w| !w.chars().all(|c| c == '.')) // Remove dot-only words
+                .collect::<Vec<_>>()
+                .join(" ")
         };
 
-        let verified_raw: String = self.verified_tokens
+        let verified_raw: String = self
+            .verified_tokens
             .iter()
             .map(|t| t.text.as_str())
             .collect();
@@ -2216,7 +2256,10 @@ impl VerifiedStreamingSession {
 
         // During silence, use last_displayed_tokens instead of empty tentative_tokens
         // This keeps the previous utterance visible during pauses
-        let display_tokens = if !self.in_utterance && self.tentative_tokens.is_empty() && !self.last_displayed_tokens.is_empty() {
+        let display_tokens = if !self.in_utterance
+            && self.tentative_tokens.is_empty()
+            && !self.last_displayed_tokens.is_empty()
+        {
             &self.last_displayed_tokens
         } else {
             &self.tentative_tokens
@@ -2254,7 +2297,8 @@ impl VerifiedStreamingSession {
 
     /// Get anchor tokens from the current verified output
     pub fn get_anchors(&self) -> Vec<&TimestampedToken> {
-        self.verified_tokens.iter()
+        self.verified_tokens
+            .iter()
             .filter(|t| t.is_anchor)
             .collect()
     }
@@ -2262,9 +2306,7 @@ impl VerifiedStreamingSession {
     /// Get statistics about the current session
     pub fn stats(&self) -> SessionStats {
         let anchor_count = self.verified_tokens.iter().filter(|t| t.is_anchor).count();
-        let total_revisions: usize = self.verified_tokens.iter()
-            .map(|t| t.revisions.len())
-            .sum();
+        let total_revisions: usize = self.verified_tokens.iter().map(|t| t.revisions.len()).sum();
         let confirmed_ms = (self.confirmed_samples * 1000 / self.sample_rate as usize) as u32;
 
         SessionStats {

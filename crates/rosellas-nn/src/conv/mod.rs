@@ -1,5 +1,5 @@
-mod depthwise;
 mod conv_module;
+mod depthwise;
 
-pub use depthwise::DepthwiseConv1d;
 pub use conv_module::{ConvModule, ConvNormType};
+pub use depthwise::DepthwiseConv1d;

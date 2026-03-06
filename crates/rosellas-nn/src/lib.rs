@@ -7,8 +7,7 @@ pub use attention::{MultiHeadAttention, RelPosMultiHeadAttention};
 pub use conformer::{ConformerBlock, ConformerEncoder, Subsampling};
 pub use conv::{ConvModule, DepthwiseConv1d};
 pub use streaming::{
-    EncoderStreamingState, LayerCache, StreamingConfig, StreamingModule,
-    SubsamplingCache,
+    EncoderStreamingState, LayerCache, StreamingConfig, StreamingModule, SubsamplingCache,
 };
 
 use mlx_rs::Array;

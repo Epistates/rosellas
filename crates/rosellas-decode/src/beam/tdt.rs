@@ -9,14 +9,13 @@
 //! TDT models predict both tokens and durations, allowing efficient
 //! frame skipping during decoding (1.28x faster than RNN-T).
 
-use mlx_rs::{nn, ops, ops::indexing::IndexOp, Array, Dtype};
+use mlx_rs::{Array, Dtype, nn, ops, ops::indexing::IndexOp};
 use rosellas_core::{DecoderConfig, JointConfig, ModelDefaults, Result, WeightMap};
-use smallvec::SmallVec;
 
 use super::config::BeamSearchConfig;
 use super::hypothesis::{Hypothesis, HypothesisPool, SharedState};
-use super::lm::{fused_score_improved, fused_score_standard, LanguageModel, NoLm};
-use crate::{DecodedToken, DecodingResult, JointNetwork, PredictionNetwork};
+use super::lm::{LanguageModel, NoLm, fused_score_improved, fused_score_standard};
+use crate::{DecodingResult, JointNetwork, PredictionNetwork};
 
 /// TDT beam search decoder.
 ///
@@ -145,11 +144,11 @@ impl TdtBeamDecoder {
 
         // Return best hypothesis
         pool.best()
-            .map(|h| self.hypothesis_to_result(h, seq_len))
+            .map(|h| h.to_result(seq_len))
             .ok_or_else(|| rosellas_core::Error::msg("Empty beam"))
     }
 
-    /// Expand hypotheses at a single frame.
+    /// Expand hypotheses at a single frame using batching.
     fn expand_hypotheses<L: LanguageModel>(
         &mut self,
         hypotheses: &[Hypothesis],
@@ -157,158 +156,160 @@ impl TdtBeamDecoder {
         config: &BeamSearchConfig,
         lm: &L,
     ) -> Result<Vec<Hypothesis>> {
+        if hypotheses.is_empty() {
+            return Ok(vec![]);
+        }
+
+        let num_hyps = hypotheses.len();
         let num_durations = self.durations.len();
 
-        // Process hypotheses - can be parallelized for large beams
-        let candidates: Vec<Vec<Hypothesis>> = if hypotheses.len() >= 4 {
-            // Parallel expansion for larger beams
-            // Note: Need to process each hypothesis sequentially due to &mut self
-            // But we can parallelize the candidate generation after getting logits
-            hypotheses
-                .iter()
-                .map(|hyp| {
-                    self.expand_single_hypothesis(hyp, enc_frame, config, lm, num_durations)
-                })
-                .collect::<Result<Vec<_>>>()?
+        // 1. Prepare batch of previous tokens and states
+        let mut tokens_vec = Vec::with_capacity(num_hyps);
+        let mut h_vec = Vec::with_capacity(num_hyps);
+        let mut c_vec = Vec::with_capacity(num_hyps);
+
+        for hyp in hypotheses {
+            let token = hyp.tokens.last().copied().unwrap_or(self.blank_id); // Use blank for initial
+            tokens_vec.push(token);
+
+            if let Some(state) = &hyp.state {
+                h_vec.push(state.0.clone());
+                c_vec.push(state.1.clone());
+            } else {
+                // Initialize with zeros if no state
+                let h = Array::zeros::<f32>(&[
+                    self.prediction.num_layers() as i32,
+                    1,
+                    self.prediction.hidden_size(),
+                ])?
+                .as_dtype(self.dtype)?;
+                let c = Array::zeros::<f32>(&[
+                    self.prediction.num_layers() as i32,
+                    1,
+                    self.prediction.hidden_size(),
+                ])?
+                .as_dtype(self.dtype)?;
+                h_vec.push(h);
+                c_vec.push(c);
+            }
+        }
+
+        // Token IDs: [batch]
+        let tokens_batch = Array::from_slice(&tokens_vec, &[num_hyps as i32]);
+
+        // States: [num_layers, batch, hidden]
+        // Note: each h/c in h_vec/c_vec is [num_layers, 1, hidden]
+        let h_batch = ops::concatenate_axis(&h_vec, 1)?;
+        let c_batch = ops::concatenate_axis(&c_vec, 1)?;
+
+        // 2. Run prediction network in batch
+        let (pred_out, (next_h_batch, next_c_batch)) = self
+            .prediction
+            .batch_forward(&tokens_batch, Some((h_batch, c_batch)))?;
+
+        // 3. Prepare encoder output for batching: [batch, 1, hidden]
+        // enc_frame is [1, 1, hidden]
+        let enc_batch = ops::broadcast_to(enc_frame, &[num_hyps as i32, 1, enc_frame.shape()[2]])?;
+
+        // 4. Run joint network
+        let logits = self.joint.forward(&enc_batch, &pred_out)?;
+
+        // 5. Compute probabilities
+        let log_probs = nn::log_softmax(&logits, -1)?;
+        let probs_data: Option<Vec<f32>> = if config.has_lm() {
+            let probs = ops::softmax_axis(&logits, -1, Some(true))?;
+            Some(probs.as_slice::<f32>().to_vec())
         } else {
-            // Sequential for small beams
-            hypotheses
-                .iter()
-                .map(|hyp| {
-                    self.expand_single_hypothesis(hyp, enc_frame, config, lm, num_durations)
-                })
-                .collect::<Result<Vec<_>>>()?
+            None
         };
 
-        Ok(candidates.into_iter().flatten().collect())
-    }
-
-    /// Expand a single hypothesis with all possible tokens and durations.
-    fn expand_single_hypothesis<L: LanguageModel>(
-        &mut self,
-        hyp: &Hypothesis,
-        enc_frame: &Array,
-        config: &BeamSearchConfig,
-        lm: &L,
-        num_durations: usize,
-    ) -> Result<Vec<Hypothesis>> {
-        // Run prediction network
-        let state = hyp.state.as_ref().map(|s| (s.0.clone(), s.1.clone()));
-        let last_token = hyp.tokens.last().copied();
-        let (pred_out, new_state) = self.prediction.forward(last_token, state)?;
-
-        // Run joint network
-        let logits = self.joint.forward(enc_frame, &pred_out)?;
-
-        // Get log probabilities
-        let log_probs = nn::log_softmax(&logits, -1)?;
-        let probs = ops::softmax_axis(&logits, -1, Some(true))?;
-
-        // Extract values
+        // 6. Extract ALL results in one go (The only extraction)
         let log_probs_data: Vec<f32> = log_probs.as_slice::<f32>().to_vec();
-        let probs_data: Vec<f32> = probs.as_slice::<f32>().to_vec();
 
-        // Get blank probability for improved LM scoring
-        let blank_prob = probs_data[self.blank_id as usize];
+        // 7. Expand each hypothesis from the batch results
+        let row_size = log_probs.shape()[1] as usize; // vocab_size + durations
+        let mut all_candidates =
+            Vec::with_capacity(num_hyps * (self.vocab_size as usize + num_durations));
 
-        // Token logits end at vocab_size+1, duration logits follow
-        let token_end = (self.vocab_size + 1) as usize;
-        let dur_start = token_end;
+        for (i, hyp) in hypotheses.iter().enumerate() {
+            let row_offset = i * row_size;
+            let log_probs_row = &log_probs_data[row_offset..row_offset + row_size];
 
-        // Create shared state for this expansion
-        let shared_state: SharedState = std::sync::Arc::new(new_state);
+            let blank_prob = probs_data
+                .as_ref()
+                .map(|p| p[row_offset + self.blank_id as usize])
+                .unwrap_or(0.0);
+            let blank_log_prob = log_probs_row[self.blank_id as usize];
 
-        let mut candidates: SmallVec<[Hypothesis; 32]> = SmallVec::new();
+            // Extract this hypothesis's new state
+            let h_i = next_h_batch.index((.., i as i32..i as i32 + 1, ..));
+            let c_i = next_c_batch.index((.., i as i32..i as i32 + 1, ..));
+            let shared_state: SharedState = std::sync::Arc::new((h_i, c_i));
 
-        // Expand with blank + each duration
-        let blank_log_prob = log_probs_data[self.blank_id as usize];
-        for (dur_idx, &duration) in self.durations.iter().enumerate() {
-            let dur_log_prob = if dur_idx < num_durations && dur_start + dur_idx < log_probs_data.len() {
-                log_probs_data[dur_start + dur_idx]
-            } else {
-                0.0 // Default if no duration logits
-            };
+            // Expand with blank + durations
+            let token_end = (self.vocab_size + 1) as usize;
+            for (dur_idx, &duration) in self.durations.iter().enumerate() {
+                let dur_log_prob = log_probs_row[token_end + dur_idx];
+                let combined_log_prob = blank_log_prob + dur_log_prob;
 
-            let combined_log_prob = blank_log_prob + dur_log_prob;
-
-            // Apply LM scoring for blank
-            let final_log_prob = if config.has_lm() {
-                if config.use_improved_blank_scoring {
-                    fused_score_improved(combined_log_prob, blank_prob, 0.0, config.lm_weight, true)
+                let final_log_prob = if config.has_lm() {
+                    if config.use_improved_blank_scoring {
+                        fused_score_improved(
+                            combined_log_prob,
+                            blank_prob,
+                            0.0,
+                            config.lm_weight,
+                            true,
+                        )
+                    } else {
+                        fused_score_standard(combined_log_prob, 0.0, config.lm_weight, true)
+                    }
                 } else {
-                    fused_score_standard(combined_log_prob, 0.0, config.lm_weight, true)
-                }
-            } else {
-                combined_log_prob
-            };
+                    combined_log_prob
+                };
 
-            // Blank advances frame by duration (min 1)
-            let frame_advance = duration.max(1);
-            candidates.push(hyp.emit_blank(final_log_prob, frame_advance));
-        }
-
-        // Expand with non-blank tokens (stay on frame, duration 0)
-        for token in 0..self.vocab_size {
-            let token_log_prob = log_probs_data[token as usize];
-
-            // Skip very low probability tokens
-            if token_log_prob < config.score_threshold {
-                continue;
+                all_candidates.push(hyp.emit_blank(final_log_prob, duration.max(1)));
             }
 
-            // Get LM score for this token
-            let lm_log_prob = if config.has_lm() {
-                let history: Vec<i32> = hyp.tokens.to_vec();
-                lm.score_next(&history, token)
-            } else {
-                0.0
-            };
-
-            // Apply LM scoring
-            let final_log_prob = if config.has_lm() {
-                if config.use_improved_blank_scoring {
-                    fused_score_improved(
-                        token_log_prob,
-                        blank_prob,
-                        lm_log_prob,
-                        config.lm_weight,
-                        false,
-                    )
-                } else {
-                    fused_score_standard(token_log_prob, lm_log_prob, config.lm_weight, false)
+            // Expand with tokens
+            for token in 0..self.vocab_size {
+                let token_log_prob = log_probs_row[token as usize];
+                if token_log_prob < config.score_threshold {
+                    continue;
                 }
-            } else {
-                token_log_prob
-            };
 
-            let mut new_hyp = hyp.extend(token, final_log_prob, Some(shared_state.clone()));
+                let lm_log_prob = if config.has_lm() {
+                    let history: Vec<i32> = hyp.tokens.to_vec();
+                    lm.score_next(&history, token)
+                } else {
+                    0.0
+                };
 
-            // Update LM score in hypothesis
-            if config.has_lm() {
-                new_hyp = new_hyp.with_lm_score(hyp.lm_score + lm_log_prob);
+                let final_log_prob = if config.has_lm() {
+                    if config.use_improved_blank_scoring {
+                        fused_score_improved(
+                            token_log_prob,
+                            blank_prob,
+                            lm_log_prob,
+                            config.lm_weight,
+                            false,
+                        )
+                    } else {
+                        fused_score_standard(token_log_prob, lm_log_prob, config.lm_weight, false)
+                    }
+                } else {
+                    token_log_prob
+                };
+
+                let mut new_hyp = hyp.extend(token, final_log_prob, Some(shared_state.clone()));
+                if config.has_lm() {
+                    new_hyp = new_hyp.with_lm_score(hyp.lm_score + lm_log_prob);
+                }
+                all_candidates.push(new_hyp);
             }
-
-            candidates.push(new_hyp);
         }
 
-        Ok(candidates.into_vec())
-    }
-
-    /// Convert hypothesis to DecodingResult with proper frame timing.
-    fn hypothesis_to_result(&self, hyp: &Hypothesis, encoder_length: i32) -> DecodingResult {
-        let tokens: Vec<DecodedToken> = hyp
-            .tokens
-            .iter()
-            .enumerate()
-            .map(|(i, &id)| {
-                // Estimate frame position based on index
-                // In a more sophisticated implementation, we'd track actual frames
-                let frame = (i as f32 * encoder_length as f32 / hyp.tokens.len().max(1) as f32) as i32;
-                DecodedToken::new(id, frame, 1.0) // Confidence placeholder
-            })
-            .collect();
-
-        DecodingResult::new(tokens, encoder_length)
+        Ok(all_candidates)
     }
 
     /// Get durations used by this decoder.

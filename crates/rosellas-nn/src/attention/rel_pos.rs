@@ -1,4 +1,10 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops, ops::indexing::{take_axis, IndexOp}, Array, Dtype};
+use mlx_rs::{
+    Array, Dtype,
+    builder::Builder,
+    module::Module,
+    nn, ops,
+    ops::indexing::{IndexOp, take_axis},
+};
 use rosellas_core::{Result, WeightHelper, WeightMap};
 
 use super::RelativePositionalEncoding;
@@ -384,7 +390,7 @@ impl RelPosMultiHeadAttention {
 
         // Get position embeddings and project
         let (pos_emb, _) = self.pos_enc.forward(total_k_len)?;
-        let p = self.pos_proj.forward(&pos_emb)?;  // [1, 2*total_k_len-1, d_model]
+        let p = self.pos_proj.forward(&pos_emb)?; // [1, 2*total_k_len-1, d_model]
 
         // Reshape P for multi-head: [1, pos_len, heads, head_dim]
         let pos_len = p.shape()[1];
@@ -392,13 +398,13 @@ impl RelPosMultiHeadAttention {
 
         // Gather position embeddings using indices: [new_seq, total_k_len] -> [new_seq, total_k_len, heads, head_dim]
         // First flatten pos_indices and gather, then reshape
-        let flat_indices = pos_indices.reshape(&[-1])?;  // [new_seq * total_k_len]
-        let p_squeezed = p.index(0);  // [pos_len, heads, head_dim] - remove batch dim
-        let gathered = take_axis(&p_squeezed, &flat_indices, 0)?;  // [new_seq * total_k_len, heads, head_dim]
+        let flat_indices = pos_indices.reshape(&[-1])?; // [new_seq * total_k_len]
+        let p_squeezed = p.index(0); // [pos_len, heads, head_dim] - remove batch dim
+        let gathered = take_axis(&p_squeezed, &flat_indices, 0)?; // [new_seq * total_k_len, heads, head_dim]
         let gathered = gathered.reshape(&[new_seq, total_k_len, self.num_heads, self.head_dim])?;
 
         // Transpose to [heads, new_seq, total_k_len, head_dim] for batched matmul
-        let gathered = gathered.transpose_axes(&[2, 0, 1, 3])?;  // [heads, new_seq, total_k_len, head_dim]
+        let gathered = gathered.transpose_axes(&[2, 0, 1, 3])?; // [heads, new_seq, total_k_len, head_dim]
         let gathered = force_contiguous(&gathered)?;
 
         // Compute Q_v @ P^T for each (q, k) pair
@@ -413,8 +419,8 @@ impl RelPosMultiHeadAttention {
         let gathered_exp = ops::expand_dims(&gathered, 0)?;
 
         // Element-wise multiply and sum over head_dim
-        let prod = ops::multiply(&q_v_exp, &gathered_exp)?;  // [batch, heads, new_seq, total_k_len, head_dim]
-        let matrix_bd = prod.sum_axis(-1, false)?;  // [batch, heads, new_seq, total_k_len]
+        let prod = ops::multiply(&q_v_exp, &gathered_exp)?; // [batch, heads, new_seq, total_k_len, head_dim]
+        let matrix_bd = prod.sum_axis(-1, false)?; // [batch, heads, new_seq, total_k_len]
         let matrix_bd = ops::multiply(&matrix_bd, &Array::from_f32(self.scale))?;
 
         // Combine content and position attention
@@ -465,7 +471,12 @@ impl RelPosMultiHeadAttention {
     /// - Index (2*total_k_len - 2) → relative position -(total_k_len - 1)
     ///
     /// So for relative position r, the index is: center - r
-    fn build_streaming_pos_indices(&self, new_seq: i32, total_k_len: i32, cached_len: i32) -> Result<Array> {
+    fn build_streaming_pos_indices(
+        &self,
+        new_seq: i32,
+        total_k_len: i32,
+        cached_len: i32,
+    ) -> Result<Array> {
         let center = total_k_len - 1;
         let mut indices = Vec::with_capacity((new_seq * total_k_len) as usize);
 
@@ -567,7 +578,9 @@ mod tests {
 
         // Second chunk - should trigger cache trimming
         let x2 = Array::ones::<f32>(&[1, 10, 64]).unwrap();
-        let (_, cache2) = attn.forward_streaming(&x2, Some(&cache1), max_cache).unwrap();
+        let (_, cache2) = attn
+            .forward_streaming(&x2, Some(&cache1), max_cache)
+            .unwrap();
 
         // Cache should be trimmed to max_cache
         assert_eq!(cache2.shape()[1], max_cache);

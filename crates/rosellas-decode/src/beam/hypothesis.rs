@@ -40,6 +40,9 @@ pub struct Hypothesis {
     /// Token sequence (stack-allocated for common case).
     pub tokens: SmallVec<[i32; 64]>,
 
+    /// Emission frames for each token.
+    pub token_frames: SmallVec<[i32; 64]>,
+
     /// Cumulative log probability (ASR score).
     pub log_prob: f32,
 
@@ -65,6 +68,7 @@ impl Hypothesis {
     pub fn initial() -> Self {
         Self {
             tokens: SmallVec::new(),
+            token_frames: SmallVec::new(),
             log_prob: 0.0,
             lm_score: 0.0,
             state: None,
@@ -79,8 +83,12 @@ impl Hypothesis {
         let mut tokens = self.tokens.clone();
         tokens.push(token);
 
+        let mut token_frames = self.token_frames.clone();
+        token_frames.push(self.frame);
+
         Self {
             tokens,
+            token_frames,
             log_prob: self.log_prob + log_prob,
             lm_score: self.lm_score,
             state,
@@ -94,6 +102,7 @@ impl Hypothesis {
     pub fn emit_blank(&self, log_prob: f32, frame_advance: i32) -> Self {
         Self {
             tokens: self.tokens.clone(),
+            token_frames: self.token_frames.clone(),
             log_prob: self.log_prob + log_prob,
             lm_score: self.lm_score,
             state: self.state.clone(),
@@ -159,12 +168,10 @@ impl Hypothesis {
         let tokens = self
             .tokens
             .iter()
-            .enumerate()
-            .map(|(i, &id)| {
+            .zip(self.token_frames.iter())
+            .map(|(&id, &frame)| {
                 DecodedToken::new(
-                    id,
-                    i as i32, // Frame approximation
-                    1.0,      // Confidence placeholder
+                    id, frame, 1.0, // Confidence placeholder
                 )
             })
             .collect();
@@ -235,18 +242,20 @@ impl HypothesisPool {
 
     /// Get the minimum frame position among active hypotheses.
     pub fn min_frame(&self) -> i32 {
-        self.active.iter().map(|h| h.frame).min().unwrap_or(i32::MAX)
+        self.active
+            .iter()
+            .map(|h| h.frame)
+            .min()
+            .unwrap_or(i32::MAX)
     }
 
     /// Get the best hypothesis by normalized score.
     pub fn best(&self) -> Option<&Hypothesis> {
-        self.active
-            .iter()
-            .max_by(|a, b| {
-                a.normalized_score(self.lm_weight, self.length_alpha)
-                    .partial_cmp(&b.normalized_score(self.lm_weight, self.length_alpha))
-                    .unwrap_or(Ordering::Equal)
-            })
+        self.active.iter().max_by(|a, b| {
+            a.normalized_score(self.lm_weight, self.length_alpha)
+                .partial_cmp(&b.normalized_score(self.lm_weight, self.length_alpha))
+                .unwrap_or(Ordering::Equal)
+        })
     }
 
     /// Check if pool is empty.
@@ -290,9 +299,8 @@ impl HypothesisPool {
             let lm_weight = self.lm_weight;
             let length_alpha = self.length_alpha;
 
-            self.active.retain(|h| {
-                h.normalized_score(lm_weight, length_alpha) >= best_score + threshold
-            });
+            self.active
+                .retain(|h| h.normalized_score(lm_weight, length_alpha) >= best_score + threshold);
         }
     }
 
@@ -311,7 +319,11 @@ impl HypothesisPool {
             AHashMap::with_capacity(self.active.len());
 
         for (i, hyp) in self.active.iter().enumerate() {
-            let key = (hyp.prefix_hash, hyp.tokens.len(), hyp.tokens.last().copied());
+            let key = (
+                hyp.prefix_hash,
+                hyp.tokens.len(),
+                hyp.tokens.last().copied(),
+            );
 
             best.entry(key)
                 .and_modify(|existing_idx| {
@@ -432,9 +444,15 @@ mod tests {
 
     #[test]
     fn test_same_prefix() {
-        let hyp1 = Hypothesis::initial().extend(10, -1.0, None).extend(20, -1.0, None);
-        let hyp2 = Hypothesis::initial().extend(10, -2.0, None).extend(20, -2.0, None);
-        let hyp3 = Hypothesis::initial().extend(10, -1.0, None).extend(30, -1.0, None);
+        let hyp1 = Hypothesis::initial()
+            .extend(10, -1.0, None)
+            .extend(20, -1.0, None);
+        let hyp2 = Hypothesis::initial()
+            .extend(10, -2.0, None)
+            .extend(20, -2.0, None);
+        let hyp3 = Hypothesis::initial()
+            .extend(10, -1.0, None)
+            .extend(30, -1.0, None);
 
         assert!(hyp1.same_prefix(&hyp2)); // Same tokens, different scores
         assert!(!hyp1.same_prefix(&hyp3)); // Different tokens

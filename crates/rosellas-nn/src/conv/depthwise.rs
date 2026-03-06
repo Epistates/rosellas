@@ -1,4 +1,4 @@
-use mlx_rs::{ops, ops::indexing::IndexOp, Array};
+use mlx_rs::{Array, ops, ops::indexing::IndexOp};
 use rosellas_core::{Result, WeightHelper, WeightMap};
 
 /// Depthwise separable 1D convolution
@@ -18,8 +18,7 @@ impl DepthwiseConv1d {
     pub fn new(channels: i32, kernel_size: i32, padding: i32) -> Result<Self> {
         // For depthwise conv: groups = channels, so in_channels_per_group = 1
         // Weight shape: [out_channels, kernel_size, 1]
-        let depthwise_weight =
-            Array::zeros::<f32>(&[channels, kernel_size, 1])?;
+        let depthwise_weight = Array::zeros::<f32>(&[channels, kernel_size, 1])?;
 
         Ok(Self {
             channels,
@@ -39,10 +38,10 @@ impl DepthwiseConv1d {
         let output = ops::conv1d(
             x,
             &self.depthwise_weight,
-            1,              // stride
-            self.padding,   // padding
-            1,              // dilation
-            self.channels,  // groups = channels for depthwise
+            1,             // stride
+            self.padding,  // padding
+            1,             // dilation
+            self.channels, // groups = channels for depthwise
         )?;
 
         // Add bias if present
@@ -69,11 +68,7 @@ impl DepthwiseConv1d {
     /// # Returns
     /// * Output tensor [batch, seq, channels]
     /// * Updated cache for next chunk [batch, channels, kernel_size-1]
-    pub fn forward_causal(
-        &self,
-        x: &Array,
-        cache: Option<&Array>,
-    ) -> Result<(Array, Array)> {
+    pub fn forward_causal(&self, x: &Array, cache: Option<&Array>) -> Result<(Array, Array)> {
         // Causal padding: only pad left side
         let pad_left = self.kernel_size - 1;
 
@@ -91,8 +86,8 @@ impl DepthwiseConv1d {
                 // First chunk: zero-pad the left side
                 let batch = x_ncl.shape()[0];
                 let channels = x_ncl.shape()[1];
-                let zeros = Array::zeros::<f32>(&[batch, channels, pad_left])?
-                    .as_dtype(x.dtype())?;
+                let zeros =
+                    Array::zeros::<f32>(&[batch, channels, pad_left])?.as_dtype(x.dtype())?;
                 ops::concatenate_axis(&[&zeros, &x_ncl], 2)?
             }
         };
@@ -104,10 +99,10 @@ impl DepthwiseConv1d {
         let output = ops::conv1d(
             &x_padded,
             &self.depthwise_weight,
-            1,              // stride
-            0,              // padding = 0 (we handle it manually)
-            1,              // dilation
-            self.channels,  // groups = channels for depthwise
+            1,             // stride
+            0,             // padding = 0 (we handle it manually)
+            1,             // dilation
+            self.channels, // groups = channels for depthwise
         )?;
 
         // Add bias if present

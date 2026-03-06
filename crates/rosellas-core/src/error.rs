@@ -188,11 +188,7 @@ impl Error {
     ///
     /// Use this when a decoding error occurs at a specific frame
     /// to provide actionable debugging information.
-    pub fn decode_at_frame(
-        message: impl Into<String>,
-        frame: usize,
-        total_frames: usize,
-    ) -> Self {
+    pub fn decode_at_frame(message: impl Into<String>, frame: usize, total_frames: usize) -> Self {
         Self::DecodeWithContext {
             message: message.into(),
             context: DecodeContext::at_frame(frame, total_frames),

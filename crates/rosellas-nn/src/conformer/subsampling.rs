@@ -1,4 +1,4 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops, ops::indexing::IndexOp, Array, Dtype};
+use mlx_rs::{Array, Dtype, builder::Builder, module::Module, nn, ops, ops::indexing::IndexOp};
 use rosellas_core::{ConformerConfig, Result, WeightMap};
 
 use crate::streaming::SubsamplingCache;
@@ -134,10 +134,10 @@ impl Subsampling {
         // We pad H (dim 1) and W (dim 2) with left_padding on left, right_padding on right
         // widths format: [(low_0, high_0), (low_1, high_1), ...]
         let widths: [(i32, i32); 4] = [
-            (0, 0),         // batch: no padding
-            (left, right),  // H (time): causal padding
-            (left, right),  // W (freq): causal padding
-            (0, 0),         // C (channels): no padding
+            (0, 0),        // batch: no padding
+            (left, right), // H (time): causal padding
+            (left, right), // W (freq): causal padding
+            (0, 0),        // C (channels): no padding
         ];
         Ok(ops::pad(x, &widths, None, None)?)
     }
@@ -191,8 +191,8 @@ impl Subsampling {
         let shape = x.shape();
         let batch = shape[0];
         let seq_out = shape[1];
-        let freq_dim = shape[2];    // F (17 after subsampling)
-        let channels = shape[3];    // C (256)
+        let freq_dim = shape[2]; // F (17 after subsampling)
+        let channels = shape[3]; // C (256)
 
         // Our conv layers output [B, T, F, C] but NeMo expects [C*F] flattened order.
         // We need: output[b,t,c*F+f] = input[b,t,f,c]
@@ -235,8 +235,7 @@ impl Subsampling {
         let x = if actual_in < expected_in {
             // Pad with zeros to match expected input size
             let pad_size = expected_in - actual_in;
-            let padding = Array::zeros::<f32>(&[batch, seq_out, pad_size])?
-                .as_dtype(x.dtype())?;
+            let padding = Array::zeros::<f32>(&[batch, seq_out, pad_size])?.as_dtype(x.dtype())?;
             ops::concatenate_axis(&[x, padding], 2)?
         } else {
             x
@@ -365,8 +364,8 @@ impl Subsampling {
         let shape = x.shape();
         let batch = shape[0];
         let seq_out = shape[1];
-        let freq_dim = shape[2];    // F (after subsampling)
-        let channels = shape[3];    // C (256)
+        let freq_dim = shape[2]; // F (after subsampling)
+        let channels = shape[3]; // C (256)
 
         // Our conv layers output [B, T, F, C] but NeMo expects [C*F] flattened order.
         // Transpose axes and force physical copy via astype conversion.
@@ -397,8 +396,7 @@ impl Subsampling {
         let x = if actual_in < expected_in {
             // Pad with zeros to match expected input size
             let pad_size = expected_in - actual_in;
-            let padding = Array::zeros::<f32>(&[batch, seq_out, pad_size])?
-                .as_dtype(x.dtype())?;
+            let padding = Array::zeros::<f32>(&[batch, seq_out, pad_size])?.as_dtype(x.dtype())?;
             ops::concatenate_axis(&[x, padding], 2)?
         } else {
             x
@@ -518,8 +516,7 @@ impl Subsampling {
             if weight_in_features != current_in_features {
                 // Rebuild out_proj with correct input size
                 let out_features = weight_shape[0];
-                self.out_proj =
-                    nn::LinearBuilder::new(weight_in_features, out_features).build()?;
+                self.out_proj = nn::LinearBuilder::new(weight_in_features, out_features).build()?;
             }
             self.out_proj.weight = mlx_rs::module::Param::new(w.clone());
         }

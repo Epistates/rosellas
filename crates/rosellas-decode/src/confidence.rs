@@ -1,4 +1,4 @@
-use mlx_rs::{ops, ops::indexing::IndexOp, Array};
+use mlx_rs::{Array, ops, ops::indexing::IndexOp};
 use rosellas_core::Result;
 
 /// Compute confidence score from logits using entropy

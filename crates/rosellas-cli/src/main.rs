@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use mlx_rs::Dtype;
-use rosellas::{Format, Parakeet, PipelineMetrics, RuntimeConfig, SentenceConfig, TranscribeOptions};
+use rosellas::{
+    Format, Parakeet, PipelineMetrics, RuntimeConfig, SentenceConfig, TranscribeOptions,
+};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Precision {
@@ -54,7 +56,11 @@ struct Cli {
     audio_files: Vec<PathBuf>,
 
     /// HuggingFace model ID or local path
-    #[arg(long, default_value = "mlx-community/parakeet-tdt-0.6b-v3", env = "ROSELLAS_MODEL")]
+    #[arg(
+        long,
+        default_value = "mlx-community/parakeet-tdt-0.6b-v3",
+        env = "ROSELLAS_MODEL"
+    )]
     model: String,
 
     /// Output directory
@@ -233,19 +239,34 @@ fn print_metrics(metrics: &PipelineMetrics, audio_path: &PathBuf) {
     eprintln!("--- Pipeline Metrics: {} ---", audio_path.display());
 
     if let Some(d) = metrics.prepare_duration {
-        eprintln!("  Prepare (audio → mel):  {:>8.1}ms", d.as_secs_f64() * 1000.0);
+        eprintln!(
+            "  Prepare (audio → mel):  {:>8.1}ms",
+            d.as_secs_f64() * 1000.0
+        );
     }
     if let Some(d) = metrics.encode_duration {
-        eprintln!("  Encode  (mel → hidden): {:>8.1}ms", d.as_secs_f64() * 1000.0);
+        eprintln!(
+            "  Encode  (mel → hidden): {:>8.1}ms",
+            d.as_secs_f64() * 1000.0
+        );
     }
     if let Some(d) = metrics.decode_duration {
-        eprintln!("  Decode  (hidden → tok): {:>8.1}ms", d.as_secs_f64() * 1000.0);
+        eprintln!(
+            "  Decode  (hidden → tok): {:>8.1}ms",
+            d.as_secs_f64() * 1000.0
+        );
     }
     if let Some(d) = metrics.output_duration {
-        eprintln!("  Output  (tok → text):   {:>8.1}ms", d.as_secs_f64() * 1000.0);
+        eprintln!(
+            "  Output  (tok → text):   {:>8.1}ms",
+            d.as_secs_f64() * 1000.0
+        );
     }
     if let Some(d) = metrics.total_duration {
-        eprintln!("  Total:                  {:>8.1}ms", d.as_secs_f64() * 1000.0);
+        eprintln!(
+            "  Total:                  {:>8.1}ms",
+            d.as_secs_f64() * 1000.0
+        );
     }
 
     if let Some(frames) = metrics.num_frames {

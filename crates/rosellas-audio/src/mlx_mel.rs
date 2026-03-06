@@ -3,7 +3,10 @@
 //! This implementation uses mlx-rs operations for all computations to ensure
 //! numerical parity with the Python reference implementation.
 
-use mlx_rs::{fft, ops, ops::indexing::{IndexOp, IntoStrideBy}, Array, Dtype};
+use mlx_rs::{
+    Array, Dtype, fft, ops,
+    ops::indexing::{IndexOp, IntoStrideBy},
+};
 use rosellas_core::{PreprocessConfig, Result};
 
 /// Magnitude computation mode for spectrogram.
@@ -69,8 +72,8 @@ impl MlxLogMelExtractor {
             sample_rate,
             n_fft,
             n_mels,
-            0.0,                          // f_min
-            sample_rate as f32 / 2.0,     // f_max
+            0.0,                      // f_min
+            sample_rate as f32 / 2.0, // f_max
         )?;
 
         // Parse magnitude mode from config
@@ -179,8 +182,8 @@ impl MlxLogMelExtractor {
         // Log transform with floor guard to prevent log(0).
         // NeMo uses 2^-24 ≈ 5.96e-8 as log_zero_guard_value.
         // log(2^-24) = -16.6355
-        let floor_guard: f32 = 5.96e-8;  // 2^-24
-        let noise_floor: f32 = 1e-9;  // Threshold for numerical noise
+        let floor_guard: f32 = 5.96e-8; // 2^-24
+        let noise_floor: f32 = 1e-9; // Threshold for numerical noise
 
         // Create a mask for values >= noise_floor (keep them), otherwise 0
         let threshold_mask = mel.ge(&Array::from_f32(noise_floor))?;
@@ -333,7 +336,9 @@ impl MlxLogMelExtractor {
         // View complex array as float32 (doubles the last dimension)
         // complex64 [N, M] -> float32 [N, M*2] where layout is [real0, imag0, real1, imag1, ...]
         let shape = complex_arr.shape();
-        let new_shape: Vec<i32> = shape.iter().take(shape.len() - 1)
+        let new_shape: Vec<i32> = shape
+            .iter()
+            .take(shape.len() - 1)
             .cloned()
             .chain(std::iter::once(shape[shape.len() - 1] * 2))
             .collect();
@@ -361,7 +366,9 @@ impl MlxLogMelExtractor {
     fn l2_magnitude(&self, complex_arr: &Array) -> Result<Array> {
         // View complex array as float32 (doubles the last dimension)
         let shape = complex_arr.shape();
-        let new_shape: Vec<i32> = shape.iter().take(shape.len() - 1)
+        let new_shape: Vec<i32> = shape
+            .iter()
+            .take(shape.len() - 1)
             .cloned()
             .chain(std::iter::once(shape[shape.len() - 1] * 2))
             .collect();
@@ -512,5 +519,8 @@ fn build_slaney_mel_filterbank(
         }
     }
 
-    Ok(Array::from_slice(&filterbank, &[n_mels as i32, n_freqs as i32]))
+    Ok(Array::from_slice(
+        &filterbank,
+        &[n_mels as i32, n_freqs as i32],
+    ))
 }

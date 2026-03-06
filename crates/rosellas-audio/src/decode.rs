@@ -3,7 +3,7 @@ use std::process::Command;
 
 use rosellas_core::{Error, Result};
 use symphonia::core::audio::{AudioBufferRef, Signal};
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
 use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
@@ -31,13 +31,19 @@ fn load_audio_ffmpeg(path: &Path, target_sample_rate: u32) -> Result<Vec<f32>> {
     let output = Command::new("ffmpeg")
         .args([
             "-nostdin",
-            "-i", path.to_str().ok_or_else(|| Error::audio("Invalid path"))?,
-            "-threads", "0",
-            "-f", "s16le",
-            "-ac", "1",  // mono
-            "-acodec", "pcm_s16le",
-            "-ar", &target_sample_rate.to_string(),
-            "-",  // output to stdout
+            "-i",
+            path.to_str().ok_or_else(|| Error::audio("Invalid path"))?,
+            "-threads",
+            "0",
+            "-f",
+            "s16le",
+            "-ac",
+            "1", // mono
+            "-acodec",
+            "pcm_s16le",
+            "-ar",
+            &target_sample_rate.to_string(),
+            "-", // output to stdout
         ])
         .output()
         .map_err(|e| Error::audio(format!("Failed to run ffmpeg: {}", e)))?;
@@ -48,7 +54,8 @@ fn load_audio_ffmpeg(path: &Path, target_sample_rate: u32) -> Result<Vec<f32>> {
     }
 
     // Convert s16le bytes to f32 samples (matching Python exactly)
-    let samples: Vec<f32> = output.stdout
+    let samples: Vec<f32> = output
+        .stdout
         .chunks_exact(2)
         .map(|chunk| {
             let sample = i16::from_le_bytes([chunk[0], chunk[1]]);
@@ -95,11 +102,7 @@ fn load_audio_symphonia(path: impl AsRef<Path>, target_sample_rate: u32) -> Resu
         .sample_rate
         .ok_or_else(|| Error::audio("Unknown sample rate"))?;
 
-    let channels = track
-        .codec_params
-        .channels
-        .map(|c| c.count())
-        .unwrap_or(1);
+    let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(1);
 
     let track_id = track.id;
 

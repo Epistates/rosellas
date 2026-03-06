@@ -93,10 +93,7 @@ fn find_chunk2_start(
     0
 }
 
-fn longest_common_subsequence(
-    seq1: &[AlignedToken],
-    seq2: &[AlignedToken],
-) -> Vec<(usize, usize)> {
+fn longest_common_subsequence(seq1: &[AlignedToken], seq2: &[AlignedToken]) -> Vec<(usize, usize)> {
     let n = seq1.len();
     let m = seq2.len();
 

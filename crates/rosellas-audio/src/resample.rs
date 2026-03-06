@@ -21,11 +21,8 @@ pub fn resample(samples: &[f32], from_rate: u32, to_rate: u32) -> Result<Vec<f32
     let channels = 1;
 
     let mut resampler = SincFixedIn::<f32>::new(
-        ratio,
-        2.0, // Max relative ratio
-        params,
-        chunk_size,
-        channels,
+        ratio, 2.0, // Max relative ratio
+        params, chunk_size, channels,
     )
     .map_err(|e| Error::audio(format!("Failed to create resampler: {}", e)))?;
 
@@ -62,13 +59,13 @@ pub fn resample(samples: &[f32], from_rate: u32, to_rate: u32) -> Result<Vec<f32
     // Flush the resampler to get the tail
     // Push multiple zero chunks to ensure everything is flushed.
     input_buffer[0].fill(0.0);
-    
+
     // Flush twice (safe margin)
     for _ in 0..2 {
         let (_, out_len) = resampler
             .process_into_buffer(&input_buffer, &mut output_buffer, None)
             .map_err(|e| Error::audio(format!("Resampling failed (flush): {}", e)))?;
-            
+
         output.extend_from_slice(&output_buffer[0][..out_len]);
     }
 

@@ -120,7 +120,9 @@ impl ConformerEncoder {
         state: &mut EncoderStreamingState,
     ) -> Result<(Array, Array)> {
         // Subsampling with streaming cache (handles frame buffering)
-        let (x, output_frames) = self.subsampling.forward_streaming(x, &mut state.subsampling_cache)?;
+        let (x, output_frames) = self
+            .subsampling
+            .forward_streaming(x, &mut state.subsampling_cache)?;
 
         // If no output frames yet (buffering), return empty
         if output_frames == 0 {
@@ -164,11 +166,7 @@ impl ConformerEncoder {
     /// Create a new streaming state for this encoder.
     pub fn create_streaming_state(&self, config: StreamingConfig) -> EncoderStreamingState {
         let num_stages = (self.config.subsampling_factor as f64).log2() as usize;
-        EncoderStreamingState::new(
-            config,
-            self.layers.len(),
-            num_stages,
-        )
+        EncoderStreamingState::new(config, self.layers.len(), num_stages)
     }
 
     /// Create default streaming state with standard configuration.

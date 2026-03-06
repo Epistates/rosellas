@@ -294,7 +294,9 @@ impl StreamingSession {
         let delay = self.config.finalization_delay_frames;
         let current_frame = self.total_frames;
 
-        let new_finalized = self.all_tokens.iter()
+        let new_finalized = self
+            .all_tokens
+            .iter()
             .skip(self.finalized_count)
             .take_while(|t| (current_frame - t.frame) as usize >= delay)
             .count();
@@ -309,14 +311,20 @@ impl StreamingSession {
         let finalized = self.decoded_to_aligned(finalized_decoded);
         let partial = self.decoded_to_aligned(partial_decoded);
 
-        let finalized_text = finalized.iter()
+        let finalized_text = finalized
+            .iter()
             .map(|t| t.text.as_str())
             .collect::<Vec<_>>()
             .join("");
 
-        let partial_text = format!("{}{}",
+        let partial_text = format!(
+            "{}{}",
             finalized_text,
-            partial.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("")
+            partial
+                .iter()
+                .map(|t| t.text.as_str())
+                .collect::<Vec<_>>()
+                .join("")
         );
 
         SessionUpdate {
@@ -329,9 +337,11 @@ impl StreamingSession {
     }
 
     fn decoded_to_aligned(&self, tokens: &[DecodedToken]) -> Vec<AlignedToken> {
-        tokens.iter()
+        tokens
+            .iter()
             .map(|t| {
-                let text = self.vocabulary
+                let text = self
+                    .vocabulary
                     .get(t.id as usize)
                     .cloned()
                     .unwrap_or_else(|| format!("<{}>", t.id));

@@ -22,7 +22,7 @@
 //! - **Constant memory per layer**: Fixed-size caches regardless of total audio length
 //! - **Lower latency**: No redundant context re-encoding
 
-use mlx_rs::{ops, Array, Dtype};
+use mlx_rs::{Array, Dtype, ops};
 use rosellas_core::Result;
 
 /// Configuration for cache-aware streaming.
@@ -81,10 +81,7 @@ impl StreamingConfig {
     }
 
     /// Create config from model parameters.
-    pub fn from_model(
-        conv_kernel_size: i32,
-        attention_context: Option<i32>,
-    ) -> Self {
+    pub fn from_model(conv_kernel_size: i32, attention_context: Option<i32>) -> Self {
         Self {
             attention_context_size: attention_context.unwrap_or(70),
             chunk_size: 32,
@@ -148,8 +145,7 @@ impl LayerCache {
             .as_dtype(dtype)?;
 
         // Conv cache is [batch, d_model, cache_size] for efficient concat (NCL format)
-        let conv = Array::zeros::<f32>(&[batch_size, d_model, conv_cache_size])?
-            .as_dtype(dtype)?;
+        let conv = Array::zeros::<f32>(&[batch_size, d_model, conv_cache_size])?.as_dtype(dtype)?;
 
         Ok(Self {
             attention: Some(attention),
@@ -258,17 +254,13 @@ impl EncoderStreamingState {
     }
 
     /// Initialize all caches with zeros.
-    pub fn init_caches(
-        &mut self,
-        batch_size: i32,
-        d_model: i32,
-        dtype: Dtype,
-    ) -> Result<()> {
+    pub fn init_caches(&mut self, batch_size: i32, d_model: i32, dtype: Dtype) -> Result<()> {
         let attn_cache_size = self.config.attention_context_size;
         let conv_cache_size = self.config.conv_cache_size();
 
         for cache in &mut self.layer_caches {
-            *cache = LayerCache::init(batch_size, d_model, attn_cache_size, conv_cache_size, dtype)?;
+            *cache =
+                LayerCache::init(batch_size, d_model, attn_cache_size, conv_cache_size, dtype)?;
         }
 
         Ok(())
@@ -319,11 +311,7 @@ pub mod attention_cache {
     /// Update attention cache with new key/value states.
     ///
     /// Concatenates new states with cache, then trims to max size.
-    pub fn update(
-        cache: &Option<Array>,
-        new_kv: &Array,
-        max_cache_size: i32,
-    ) -> Result<Array> {
+    pub fn update(cache: &Option<Array>, new_kv: &Array, max_cache_size: i32) -> Result<Array> {
         let combined = match cache {
             Some(c) => ops::concatenate_axis(&[c, new_kv], 1)?,
             None => new_kv.clone(),
@@ -340,10 +328,7 @@ pub mod attention_cache {
     }
 
     /// Get effective key/value by concatenating cache with new states.
-    pub fn get_effective_kv(
-        cache: &Option<Array>,
-        new_kv: &Array,
-    ) -> Result<Array> {
+    pub fn get_effective_kv(cache: &Option<Array>, new_kv: &Array) -> Result<Array> {
         Ok(match cache {
             Some(c) => ops::concatenate_axis(&[c, new_kv], 1)?,
             None => new_kv.clone(),
@@ -359,11 +344,7 @@ pub mod conv_cache {
     ///
     /// Input x: [batch, seq, channels] (NLC)
     /// Cache: [batch, channels, pad_size] (NCL for efficient concat)
-    pub fn apply_causal_padding(
-        x: &Array,
-        cache: &Option<Array>,
-        pad_size: i32,
-    ) -> Result<Array> {
+    pub fn apply_causal_padding(x: &Array, cache: &Option<Array>, pad_size: i32) -> Result<Array> {
         // Transpose x to NCL for concat
         let x_ncl = x.transpose_axes(&[0, 2, 1])?;
 
@@ -373,8 +354,8 @@ pub mod conv_cache {
                 // First chunk: zero-pad left
                 let batch = x.shape()[0];
                 let channels = x.shape()[2];
-                let zeros = Array::zeros::<f32>(&[batch, channels, pad_size])?
-                    .as_dtype(x.dtype())?;
+                let zeros =
+                    Array::zeros::<f32>(&[batch, channels, pad_size])?.as_dtype(x.dtype())?;
                 ops::concatenate_axis(&[&zeros, &x_ncl], 2)?
             }
         };

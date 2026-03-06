@@ -1,4 +1,4 @@
-use mlx_rs::{ops, ops::indexing::take_axis, Array, Dtype};
+use mlx_rs::{Array, Dtype, ops, ops::indexing::take_axis};
 use rosellas_core::Result;
 
 /// Relative Positional Encoding matching NeMo/parakeet-mlx

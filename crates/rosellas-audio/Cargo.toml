@@ -19,3 +19,6 @@ smallvec.workspace = true
 # VAD dependencies (optional, enabled by default)
 ort = { version = "=2.0.0-rc.10", optional = true }
 ndarray = { version = "0.16", optional = true }
+
+[dev-dependencies]
+serial_test = "3"

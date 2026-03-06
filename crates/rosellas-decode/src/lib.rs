@@ -5,7 +5,10 @@ mod joint;
 mod prediction;
 mod token;
 
-pub use beam::{BeamSearchConfig, Hypothesis, HypothesisPool, LanguageModel, NoLm, RnntBeamDecoder, TdtBeamDecoder};
+pub use beam::{
+    BeamSearchConfig, Hypothesis, HypothesisPool, LanguageModel, NoLm, RnntBeamDecoder,
+    TdtBeamDecoder,
+};
 pub use confidence::compute_confidence;
 pub use greedy::{CtcDecoder, RnntDecoder, TdtDecoder};
 pub use joint::JointNetwork;

@@ -162,10 +162,7 @@ pub enum StreamingEvent {
         timestamp: f32,
     },
     /// Token added (for detailed tracking)
-    TokenAdded {
-        token: AlignedToken,
-        delta: String,
-    },
+    TokenAdded { token: AlignedToken, delta: String },
     /// Transcription complete
     Complete {
         full_text: String,

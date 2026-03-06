@@ -1,7 +1,7 @@
-use std::path::PathBuf;
 use mlx_rs::Dtype;
-use rosellas_core::{PreprocessConfig, weights::load_safetensors};
 use rosellas_audio::audio_to_features;
+use rosellas_core::{PreprocessConfig, weights::load_safetensors};
+use std::path::PathBuf;
 
 #[test]
 fn test_mel_features_match() -> Result<(), Box<dyn std::error::Error>> {
@@ -44,14 +44,14 @@ fn test_mel_features_match() -> Result<(), Box<dyn std::error::Error>> {
 
     // Compare
     assert_eq!(features.shape(), expected.shape());
-    
+
     let feat_slice = features.as_slice::<f32>();
     let exp_slice = expected.as_slice::<f32>();
-    
+
     let mut max_diff = 0.0f32;
     let mut mean_diff = 0.0f32;
     let mut diff_idx = 0;
-    
+
     for (i, (a, b)) in feat_slice.iter().zip(exp_slice.iter()).enumerate() {
         let diff = (a - b).abs();
         if diff > max_diff {
@@ -61,18 +61,24 @@ fn test_mel_features_match() -> Result<(), Box<dyn std::error::Error>> {
         mean_diff += diff;
     }
     mean_diff /= feat_slice.len() as f32;
-    
+
     println!("Max Mel diff: {:.6} at index {}", max_diff, diff_idx);
     println!("Mean Mel diff: {:.6}", mean_diff);
-    
+
     // Check start of features (first frame)
     println!("Rust Frame 0 (first 5): {:?}", &feat_slice[..5]);
     println!("Py   Frame 0 (first 5): {:?}", &exp_slice[..5]);
-    
+
     // Check frame 50 (middle of Where?)
     let idx_50 = 50 * 128;
-    println!("Rust Frame 50 (first 5): {:?}", &feat_slice[idx_50..idx_50+5]);
-    println!("Py   Frame 50 (first 5): {:?}", &exp_slice[idx_50..idx_50+5]);
+    println!(
+        "Rust Frame 50 (first 5): {:?}",
+        &feat_slice[idx_50..idx_50 + 5]
+    );
+    println!(
+        "Py   Frame 50 (first 5): {:?}",
+        &exp_slice[idx_50..idx_50 + 5]
+    );
 
     if max_diff > 0.1 {
         // High drift

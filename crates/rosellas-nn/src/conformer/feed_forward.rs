@@ -1,4 +1,4 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops, Array, Dtype};
+use mlx_rs::{Array, Dtype, builder::Builder, module::Module, nn, ops};
 use rosellas_core::{Result, WeightHelper, WeightMap};
 
 /// Conformer feed-forward module
@@ -18,7 +18,11 @@ impl FeedForward {
         let linear1 = nn::LinearBuilder::new(d_model, d_ff).bias(false).build()?;
         let linear2 = nn::LinearBuilder::new(d_ff, d_model).bias(false).build()?;
 
-        Ok(Self { linear1, linear2, dtype })
+        Ok(Self {
+            linear1,
+            linear2,
+            dtype,
+        })
     }
 
     pub fn forward(&mut self, x: &Array) -> Result<Array> {

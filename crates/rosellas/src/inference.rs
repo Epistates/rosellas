@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use mlx_rs::{Array, Dtype};
-use rosellas_align::{segment_sentences, to_aligned_tokens, AlignedResult};
+use rosellas_align::{AlignedResult, segment_sentences, to_aligned_tokens};
 use rosellas_audio::audio_to_features;
 use rosellas_core::{ModelConfig, Result};
 use rosellas_decode::DecodingResult;

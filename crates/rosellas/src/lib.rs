@@ -6,13 +6,12 @@ mod transcribe;
 
 // Re-export core types
 pub use rosellas_core::{
-    ChunkingConfig, ConformerConfig, DecodeContext, DecoderConfig, Error, JointConfig,
-    ModelConfig, ModelKind, Phase, PreprocessConfig, Result, RuntimeConfig, SentenceSettings,
-    WeightMap,
+    ChunkingConfig, ConformerConfig, DecodeContext, DecoderConfig, Error, JointConfig, ModelConfig,
+    ModelKind, Phase, PreprocessConfig, Result, RuntimeConfig, SentenceSettings, WeightMap,
 };
 
 // Re-export audio types
-pub use rosellas_audio::{load_audio, LogMelConfig, LogMelExtractor};
+pub use rosellas_audio::{LogMelConfig, LogMelExtractor, load_audio};
 
 // Re-export VAD types (when feature enabled)
 #[cfg(feature = "vad")]
@@ -24,13 +23,10 @@ pub use rosellas_align::{
     StreamingEvent, StreamingTranscriptBuilder,
 };
 
-// Re-export streaming types
-pub use rosellas_stream::{StreamingConfig, StreamingContext, StreamingResult};
-
 // Re-export inference pipeline types
 pub use inference::{
-    Decoder, DecodeResult, EncodeResult, Encoder, InferencePipeline, OutputResult,
-    PhaseContext, PipelineMetrics, PrepareResult,
+    DecodeResult, Decoder, EncodeResult, Encoder, InferencePipeline, OutputResult, PhaseContext,
+    PipelineMetrics, PrepareResult,
 };
 
 // Streaming session API
@@ -38,14 +34,23 @@ pub use streaming::{SessionConfig, SessionUpdate, StreamingSession};
 
 // Cache-aware streaming API
 pub use cache_streaming::{
-    CacheStreamingConfig, CacheStreamingSession, CacheStreamingUpdate,
+    CacheStreamingConfig,
+    CacheStreamingSession,
+    CacheStreamingUpdate,
     // Encoder-level cache streaming (NeMo-style)
-    EncoderCacheConfig, EncoderCacheStreamingSession,
+    EncoderCacheConfig,
+    EncoderCacheStreamingSession,
+    SessionStats,
     // Sliding window batch streaming (processes windows like batch mode)
-    SlidingWindowConfig, SlidingWindowSession,
+    SlidingWindowConfig,
+    SlidingWindowSession,
+    TimestampedToken,
+    TokenRevision,
+    TokenSource,
     // Verified streaming (greedy + stable with timestamp-based frontier)
-    VerifiedStreamingConfig, VerifiedStreamingSession, VerifiedStreamingUpdate,
-    TimestampedToken, TokenSource, TokenRevision, SessionStats,
+    VerifiedStreamingConfig,
+    VerifiedStreamingSession,
+    VerifiedStreamingUpdate,
 };
 
 // Main API

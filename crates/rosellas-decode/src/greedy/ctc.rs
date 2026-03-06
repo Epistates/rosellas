@@ -1,7 +1,7 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops, ops::indexing::IndexOp, Array, Dtype};
+use mlx_rs::{Array, Dtype, builder::Builder, module::Module, nn, ops, ops::indexing::IndexOp};
 use rosellas_core::{Result, WeightMap};
 
-use crate::{compute_confidence, DecodedToken, DecodingResult, BLANK_ID};
+use crate::{BLANK_ID, DecodedToken, DecodingResult, compute_confidence};
 
 /// CTC decoder with greedy decoding
 pub struct CtcDecoder {

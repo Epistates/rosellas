@@ -3,10 +3,10 @@
 //! This extracts the mean and std for each mel bin from batch-normalized audio,
 //! which can be used as bootstrap values for streaming normalization.
 
-use std::path::PathBuf;
 use mlx_rs::Dtype;
-use rosellas_audio::{load_audio, MlxLogMelExtractor};
+use rosellas_audio::{MlxLogMelExtractor, load_audio};
 use rosellas_core::PreprocessConfig;
+use std::path::PathBuf;
 
 #[test]
 fn compute_per_bin_statistics() -> Result<(), Box<dyn std::error::Error>> {
@@ -35,7 +35,10 @@ fn compute_per_bin_statistics() -> Result<(), Box<dyn std::error::Error>> {
 
     // Load audio
     let audio = load_audio(&audio_path, config.sample_rate)?;
-    println!("Audio duration: {:.2}s", audio.len() as f32 / config.sample_rate as f32);
+    println!(
+        "Audio duration: {:.2}s",
+        audio.len() as f32 / config.sample_rate as f32
+    );
 
     // Extract raw mel (before normalization)
     let _extractor = MlxLogMelExtractor::new(&config)?;
@@ -43,7 +46,7 @@ fn compute_per_bin_statistics() -> Result<(), Box<dyn std::error::Error>> {
     // Get raw mel by temporarily using no normalization
     // Actually, let's compute stats from raw log-mel
     let raw_config = PreprocessConfig {
-        normalize: "".to_string(),  // No normalization
+        normalize: "".to_string(), // No normalization
         ..config.clone()
     };
 

@@ -174,8 +174,6 @@ pub use rosellas_align::{
     StreamingEvent, DeltaTracker,
 };
 
-// From rosellas-stream
-pub use rosellas_stream::{StreamingConfig, StreamingContext};
 ```
 
 ## Error Handling
@@ -203,7 +201,6 @@ This crate depends on all component crates:
 - `rosellas-nn` - Neural network layers
 - `rosellas-decode` - Decoding algorithms
 - `rosellas-align` - Token alignment and formatting
-- `rosellas-stream` - Streaming support
 
 ## License
 

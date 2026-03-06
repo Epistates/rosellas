@@ -1,9 +1,9 @@
-use mlx_rs::{ops, ops::indexing::IndexOp, Array, Dtype};
+use mlx_rs::{Array, Dtype, ops, ops::indexing::IndexOp};
 use rosellas_core::{DecoderConfig, JointConfig, Result, WeightMap};
 
 use crate::{
-    compute_confidence, DecodedToken, DecodingResult, JointNetwork, LstmStreamCache,
-    PredictionNetwork,
+    DecodedToken, DecodingResult, JointNetwork, LstmStreamCache, PredictionNetwork,
+    compute_confidence,
 };
 
 /// RNN-T decoder with greedy decoding
@@ -180,8 +180,9 @@ impl RnntDecoder {
         while frame < seq_len {
             let enc_frame = encoder_output.index((.., frame..frame + 1, ..));
 
-            let (pred_out, new_state) =
-                self.prediction.forward(current_last_token, current_state.clone())?;
+            let (pred_out, new_state) = self
+                .prediction
+                .forward(current_last_token, current_state.clone())?;
 
             let logits = self.joint.forward(&enc_frame, &pred_out)?;
             let pred_token: i32 = ops::indexing::argmax_axis(&logits, -1, None)?.item();

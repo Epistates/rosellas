@@ -24,11 +24,7 @@ impl Formatter for VttFormatter {
             // Text
             if self.highlight_words && !sentence.tokens.is_empty() {
                 for token in &sentence.tokens {
-                    output.push_str(&format!(
-                        "<{}>{}",
-                        format_vtt_time(token.start),
-                        token.text
-                    ));
+                    output.push_str(&format!("<{}>{}", format_vtt_time(token.start), token.text));
                 }
                 output.push('\n');
             } else {

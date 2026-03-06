@@ -1,4 +1,4 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops, Array, Dtype};
+use mlx_rs::{Array, Dtype, builder::Builder, module::Module, nn, ops};
 use rosellas_core::{Result, WeightMap};
 
 use super::DepthwiseConv1d;
@@ -93,8 +93,19 @@ pub struct ConvModule {
 }
 
 impl ConvModule {
-    pub fn new(d_model: i32, kernel_size: i32, _expansion_factor: i32, _dtype: Dtype) -> Result<Self> {
-        Self::with_norm_type(d_model, kernel_size, _expansion_factor, _dtype, ConvNormType::BatchNorm)
+    pub fn new(
+        d_model: i32,
+        kernel_size: i32,
+        _expansion_factor: i32,
+        _dtype: Dtype,
+    ) -> Result<Self> {
+        Self::with_norm_type(
+            d_model,
+            kernel_size,
+            _expansion_factor,
+            _dtype,
+            ConvNormType::BatchNorm,
+        )
     }
 
     pub fn with_norm_type(
@@ -266,7 +277,8 @@ impl ConvModule {
         }
 
         // Load depthwise conv
-        self.depthwise.load_weights(weights, &format!("{}.depthwise_conv", prefix))?;
+        self.depthwise
+            .load_weights(weights, &format!("{}.depthwise_conv", prefix))?;
 
         // Load normalization layer based on type
         match &mut self.norm {

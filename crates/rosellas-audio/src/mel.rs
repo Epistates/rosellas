@@ -1,6 +1,6 @@
 use mlx_rs::{Array, Dtype};
 use rosellas_core::{Error, PreprocessConfig, Result};
-use rustfft::{num_complex::Complex32, FftPlanner};
+use rustfft::{FftPlanner, num_complex::Complex32};
 
 use crate::window::WindowFunction;
 
@@ -233,7 +233,11 @@ impl LogMelExtractor {
 
             // Track max mel_before_log
             for fb_row in self.mel_filterbank.iter() {
-                let acc: f32 = fb_row.iter().zip(power_spec.iter()).map(|(w, p)| w * p).sum();
+                let acc: f32 = fb_row
+                    .iter()
+                    .zip(power_spec.iter())
+                    .map(|(w, p)| w * p)
+                    .sum();
                 if acc > max_mel_before_log {
                     max_mel_before_log = acc;
                 }
@@ -253,12 +257,8 @@ impl LogMelExtractor {
         match self.config.normalize {
             NormalizeMode::PerFeature => {
                 for feat in 0..n_mels {
-                    let mean: f32 =
-                        frames.iter().map(|f| f[feat]).sum::<f32>() / n_frames as f32;
-                    let var: f32 = frames
-                        .iter()
-                        .map(|f| (f[feat] - mean).powi(2))
-                        .sum::<f32>()
+                    let mean: f32 = frames.iter().map(|f| f[feat]).sum::<f32>() / n_frames as f32;
+                    let var: f32 = frames.iter().map(|f| (f[feat] - mean).powi(2)).sum::<f32>()
                         / n_frames as f32;
                     let std = var.sqrt() + 1e-5;
 
@@ -269,8 +269,7 @@ impl LogMelExtractor {
             }
             NormalizeMode::Global => {
                 let total = n_frames * n_mels;
-                let mean: f32 =
-                    frames.iter().flat_map(|f| f.iter()).sum::<f32>() / total as f32;
+                let mean: f32 = frames.iter().flat_map(|f| f.iter()).sum::<f32>() / total as f32;
                 let var: f32 = frames
                     .iter()
                     .flat_map(|f| f.iter())
@@ -411,7 +410,7 @@ mod tests {
 
     #[test]
     fn test_fft_normalization() {
-        use rustfft::{num_complex::Complex32, FftPlanner};
+        use rustfft::{FftPlanner, num_complex::Complex32};
         use std::f32::consts::PI;
 
         let mut planner = FftPlanner::new();

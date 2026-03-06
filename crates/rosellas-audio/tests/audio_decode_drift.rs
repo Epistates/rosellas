@@ -1,6 +1,6 @@
-use std::path::PathBuf;
-use rosellas_core::weights::load_safetensors;
 use rosellas_audio::load_audio;
+use rosellas_core::weights::load_safetensors;
+use std::path::PathBuf;
 
 #[test]
 fn test_audio_decode_drift() -> Result<(), Box<dyn std::error::Error>> {
@@ -25,17 +25,17 @@ fn test_audio_decode_drift() -> Result<(), Box<dyn std::error::Error>> {
 
     // Load with Rust
     let audio = load_audio(&wav_path, 16000)?;
-    
+
     // Compare
     // First, check length
     println!("Rust length: {}", audio.len());
     println!("Python length: {}", expected_slice.len());
-    
+
     let min_len = audio.len().min(expected_slice.len());
-    
+
     let mut max_diff = 0.0f32;
     let mut mean_diff = 0.0f32;
-    
+
     for i in 0..min_len {
         let diff = (audio[i] - expected_slice[i]).abs();
         if diff > max_diff {
@@ -44,22 +44,26 @@ fn test_audio_decode_drift() -> Result<(), Box<dyn std::error::Error>> {
         mean_diff += diff;
     }
     mean_diff /= min_len as f32;
-    
+
     println!("Max Audio diff: {:.6}", max_diff);
     println!("Mean Audio diff: {:.6}", mean_diff);
-    
+
     // Check start offset
     let start_rust = audio.iter().position(|&x| x.abs() > 0.01).unwrap_or(0);
-    let start_python = expected_slice.iter().position(|&x| x.abs() > 0.01).unwrap_or(0);
-    
+    let start_python = expected_slice
+        .iter()
+        .position(|&x| x.abs() > 0.01)
+        .unwrap_or(0);
+
     println!("Start index Rust: {}", start_rust);
     println!("Start index Python: {}", start_python);
     println!("Shift: {} samples", start_rust as i32 - start_python as i32);
 
-    if max_diff > 0.1 { // Loosened threshold as phase shift causes large diffs
-         println!("Audio drift is HIGH!");
+    if max_diff > 0.1 {
+        // Loosened threshold as phase shift causes large diffs
+        println!("Audio drift is HIGH!");
     } else {
-         println!("Audio drift is ACCEPTABLE.");
+        println!("Audio drift is ACCEPTABLE.");
     }
 
     Ok(())

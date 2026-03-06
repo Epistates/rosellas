@@ -31,7 +31,7 @@ use ndarray::{Array1, Array2, Axis};
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionInputValue, SessionInputs};
 use ort::value::TensorRef;
-use rustfft::{num_complex::Complex32, Fft, FftPlanner};
+use rustfft::{Fft, FftPlanner, num_complex::Complex32};
 
 use rosellas_core::Result;
 
@@ -295,10 +295,7 @@ impl VadProcessor {
         // Process all available frames
         while self.sample_buffer.len() >= self.config.frame_size {
             // Extract frame
-            let frame: Vec<f32> = self
-                .sample_buffer
-                .drain(..self.config.frame_size)
-                .collect();
+            let frame: Vec<f32> = self.sample_buffer.drain(..self.config.frame_size).collect();
 
             // Get VAD probability for this frame
             let probability = self.process_frame(&frame);
@@ -381,8 +378,7 @@ impl VadProcessor {
 
         let input_tensors: [SessionInputValue; MODEL_IO_NUM] = [
             SessionInputValue::from(
-                TensorRef::from_array_view(input_features)
-                    .expect("Failed to create input tensor"),
+                TensorRef::from_array_view(input_features).expect("Failed to create input tensor"),
             ),
             SessionInputValue::from(
                 TensorRef::from_array_view(self.hidden_states[0].view())
@@ -624,6 +620,8 @@ impl std::fmt::Debug for VadProcessor {
 
 #[cfg(test)]
 mod tests {
+    use serial_test::serial;
+
     use super::*;
 
     #[test]
@@ -657,6 +655,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_vad_processor_creation() {
         let result = VadProcessor::new(VadConfig::default());
         assert!(result.is_ok());
@@ -667,6 +666,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_vad_processor_silence() {
         let mut vad = VadProcessor::new(VadConfig::default()).unwrap();
 
@@ -680,6 +680,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn test_vad_processor_reset() {
         let mut vad = VadProcessor::new(VadConfig::default()).unwrap();
 

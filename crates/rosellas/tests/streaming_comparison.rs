@@ -3,11 +3,11 @@
 //! This test helps identify differences between batch and streaming modes
 //! to debug streaming ASR issues.
 
-use std::path::PathBuf;
 use mlx_rs::Dtype;
-use rosellas::{Parakeet, TranscribeOptions, SlidingWindowConfig, VerifiedStreamingConfig};
-use rosellas_audio::{load_audio, StreamingMelExtractor};
+use rosellas::{Parakeet, SlidingWindowConfig, TranscribeOptions, VerifiedStreamingConfig};
+use rosellas_audio::{StreamingMelExtractor, load_audio};
 use rosellas_core::PreprocessConfig;
+use std::path::PathBuf;
 
 /// Get path to test audio file
 fn test_audio_path() -> PathBuf {
@@ -69,7 +69,10 @@ fn test_batch_vs_streaming_mel() -> Result<(), Box<dyn std::error::Error>> {
     // Load audio
     let audio = load_audio(&audio_path, config.sample_rate)?;
     println!("Audio samples: {}", audio.len());
-    println!("Audio duration: {:.2}s", audio.len() as f32 / config.sample_rate as f32);
+    println!(
+        "Audio duration: {:.2}s",
+        audio.len() as f32 / config.sample_rate as f32
+    );
 
     // Batch mel extraction
     let batch_extractor = rosellas_audio::MlxLogMelExtractor::new(&config)?;
@@ -85,15 +88,27 @@ fn test_batch_vs_streaming_mel() -> Result<(), Box<dyn std::error::Error>> {
     // Compare statistics
     let batch_mean: f32 = batch_mel_data.iter().sum::<f32>() / batch_mel_data.len() as f32;
     let batch_min = batch_mel_data.iter().cloned().fold(f32::INFINITY, f32::min);
-    let batch_max = batch_mel_data.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    let batch_max = batch_mel_data
+        .iter()
+        .cloned()
+        .fold(f32::NEG_INFINITY, f32::max);
 
     let stream_mean: f32 = streaming_mel.iter().sum::<f32>() / streaming_mel.len() as f32;
     let stream_min = streaming_mel.iter().cloned().fold(f32::INFINITY, f32::min);
-    let stream_max = streaming_mel.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    let stream_max = streaming_mel
+        .iter()
+        .cloned()
+        .fold(f32::NEG_INFINITY, f32::max);
 
     println!("\n=== MEL COMPARISON ===");
-    println!("Batch:     mean={:.4}, min={:.4}, max={:.4}", batch_mean, batch_min, batch_max);
-    println!("Streaming: mean={:.4}, min={:.4}, max={:.4}", stream_mean, stream_min, stream_max);
+    println!(
+        "Batch:     mean={:.4}, min={:.4}, max={:.4}",
+        batch_mean, batch_min, batch_max
+    );
+    println!(
+        "Streaming: mean={:.4}, min={:.4}, max={:.4}",
+        stream_mean, stream_min, stream_max
+    );
 
     // With adaptive per-bin normalization, streaming should now have mean≈0 like batch
 
@@ -325,7 +340,10 @@ fn test_verified_streaming() -> Result<(), Box<dyn std::error::Error>> {
     // Print timestamps for comparison with batch
     println!("\n=== STREAMING TIMESTAMPS ===");
     for token in &final_update.verified {
-        println!("{:>6}ms - {:>6}ms: {}", token.abs_start_ms, token.abs_end_ms, token.text);
+        println!(
+            "{:>6}ms - {:>6}ms: {}",
+            token.abs_start_ms, token.abs_end_ms, token.text
+        );
     }
 
     Ok(())
@@ -353,7 +371,10 @@ fn test_batch_vs_streaming_input_wav() -> Result<(), Box<dyn std::error::Error>>
 
     println!("\nBatch sentences:");
     for sentence in batch_result.sentences() {
-        println!("  {:.2}s - {:.2}s: {}", sentence.start, sentence.end, sentence.text);
+        println!(
+            "  {:.2}s - {:.2}s: {}",
+            sentence.start, sentence.end, sentence.text
+        );
     }
 
     // Second: Streaming transcription
@@ -398,7 +419,10 @@ fn test_batch_vs_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
     // Print batch timestamps
     println!("\nBatch sentences:");
     for sentence in batch_result.sentences() {
-        println!("  {:.2}s - {:.2}s: {}", sentence.start, sentence.end, sentence.text);
+        println!(
+            "  {:.2}s - {:.2}s: {}",
+            sentence.start, sentence.end, sentence.text
+        );
     }
 
     // Second: Streaming transcription
@@ -420,7 +444,12 @@ fn test_batch_vs_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
     // Print streaming timestamps
     println!("\nStreaming timestamps:");
     for token in &final_update.verified {
-        println!("  {}ms - {}ms: {}", token.abs_start_ms, token.abs_end_ms, token.text.replace('▁', " "));
+        println!(
+            "  {}ms - {}ms: {}",
+            token.abs_start_ms,
+            token.abs_end_ms,
+            token.text.replace('▁', " ")
+        );
     }
 
     Ok(())
@@ -483,9 +512,13 @@ fn test_verified_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
             || token.text == "!";
 
         if is_sentence_end && !current_sentence.is_empty() {
-            let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+            let start_ms = current_sentence
+                .first()
+                .map(|t| t.abs_start_ms)
+                .unwrap_or(0);
             let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
-            let text: String = current_sentence.iter()
+            let text: String = current_sentence
+                .iter()
                 .map(|t| t.text.replace('▁', " "))
                 .collect::<String>()
                 .trim()
@@ -493,7 +526,11 @@ fn test_verified_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
 
             if !text.is_empty() {
                 println!("{}", srt_idx);
-                println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+                println!(
+                    "{} --> {}",
+                    format_srt_time(start_ms),
+                    format_srt_time(end_ms)
+                );
                 println!("{}", text);
                 println!();
                 srt_idx += 1;
@@ -504,9 +541,13 @@ fn test_verified_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
 
     // Remaining tokens
     if !current_sentence.is_empty() {
-        let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+        let start_ms = current_sentence
+            .first()
+            .map(|t| t.abs_start_ms)
+            .unwrap_or(0);
         let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
-        let text: String = current_sentence.iter()
+        let text: String = current_sentence
+            .iter()
             .map(|t| t.text.replace('▁', " "))
             .collect::<String>()
             .trim()
@@ -514,7 +555,11 @@ fn test_verified_streaming_two_wav() -> Result<(), Box<dyn std::error::Error>> {
 
         if !text.is_empty() {
             println!("{}", srt_idx);
-            println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+            println!(
+                "{} --> {}",
+                format_srt_time(start_ms),
+                format_srt_time(end_ms)
+            );
             println!("{}", text);
             println!();
         }
@@ -552,7 +597,11 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = model.into_verified_stream(config)?;
 
     let audio = load_audio(&audio_path, 16000)?;
-    println!("Audio: {:.1}s ({} samples)", audio.len() as f32 / 16000.0, audio.len());
+    println!(
+        "Audio: {:.1}s ({} samples)",
+        audio.len() as f32 / 16000.0,
+        audio.len()
+    );
 
     println!("\n============================================================");
     println!("=== LIVE STREAMING SIMULATION ===");
@@ -560,7 +609,7 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
 
     // Track state for SRT-like display
     let mut last_utterance_end_ms: u32 = 0;
-    let mut pending_boundary: Option<u32> = None;  // Applied on next utterance start
+    let mut pending_boundary: Option<u32> = None; // Applied on next utterance start
     let mut was_in_utterance = false;
     let mut utterance_count = 0;
 
@@ -576,7 +625,10 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
 
         if utterance_just_started {
             utterance_count += 1;
-            println!("[{:.1}s] === UTTERANCE {} STARTED ===", time_s, utterance_count);
+            println!(
+                "[{:.1}s] === UTTERANCE {} STARTED ===",
+                time_s, utterance_count
+            );
         }
 
         // Show VAD state
@@ -588,21 +640,27 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         // Show what live display would show (filtered by last_utterance_end_ms)
-        let current_tentative: Vec<_> = update.tentative.iter()
+        let current_tentative: Vec<_> = update
+            .tentative
+            .iter()
             .filter(|t| t.abs_start_ms >= last_utterance_end_ms)
             .collect();
-        let current_verified: Vec<_> = update.verified.iter()
+        let current_verified: Vec<_> = update
+            .verified
+            .iter()
             .filter(|t| t.abs_start_ms >= last_utterance_end_ms)
             .collect();
 
         let display_text = if !current_tentative.is_empty() {
-            current_tentative.iter()
+            current_tentative
+                .iter()
                 .map(|t| t.text.replace('▁', " "))
                 .collect::<String>()
                 .trim()
                 .to_string()
         } else if !current_verified.is_empty() {
-            current_verified.iter()
+            current_verified
+                .iter()
                 .map(|t| t.text.replace('▁', " "))
                 .collect::<String>()
                 .trim()
@@ -612,21 +670,40 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         let (start_ms, end_ms) = if !current_tentative.is_empty() {
-            (current_tentative.first().map(|t| t.abs_start_ms).unwrap_or(0),
-             current_tentative.last().map(|t| t.abs_end_ms).unwrap_or(0))
+            (
+                current_tentative
+                    .first()
+                    .map(|t| t.abs_start_ms)
+                    .unwrap_or(0),
+                current_tentative.last().map(|t| t.abs_end_ms).unwrap_or(0),
+            )
         } else if !current_verified.is_empty() {
-            (current_verified.first().map(|t| t.abs_start_ms).unwrap_or(0),
-             current_verified.last().map(|t| t.abs_end_ms).unwrap_or(0))
+            (
+                current_verified
+                    .first()
+                    .map(|t| t.abs_start_ms)
+                    .unwrap_or(0),
+                current_verified.last().map(|t| t.abs_end_ms).unwrap_or(0),
+            )
         } else {
             (0, 0)
         };
 
         // Print what live display would show
-        println!("[{:.1}s] {} | tentative={} verified={} | {} --> {} | {}",
-                 time_s, vad_indicator,
-                 update.tentative.len(), update.verified.len(),
-                 format_srt_time(start_ms), format_srt_time(end_ms),
-                 if display_text.len() > 60 { format!("{}...", &display_text[..60]) } else { display_text.clone() });
+        println!(
+            "[{:.1}s] {} | tentative={} verified={} | {} --> {} | {}",
+            time_s,
+            vad_indicator,
+            update.tentative.len(),
+            update.verified.len(),
+            format_srt_time(start_ms),
+            format_srt_time(end_ms),
+            if display_text.len() > 60 {
+                format!("{}...", &display_text[..60])
+            } else {
+                display_text.clone()
+            }
+        );
 
         // Update boundary when NEW utterance STARTS (not on utterance end)
         // This keeps previous utterance visible during silence
@@ -638,8 +715,10 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
                 update.frontier_ms
             };
             if new_boundary > last_utterance_end_ms {
-                println!("[{:.1}s] === NEW UTTERANCE, boundary updated: {}ms -> {}ms",
-                         time_s, last_utterance_end_ms, new_boundary);
+                println!(
+                    "[{:.1}s] === NEW UTTERANCE, boundary updated: {}ms -> {}ms",
+                    time_s, last_utterance_end_ms, new_boundary
+                );
                 last_utterance_end_ms = new_boundary;
             }
             pending_boundary = None;
@@ -647,13 +726,17 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
 
         // Record pending boundary when utterance ends (applied on next start)
         if utterance_just_ended {
-            let new_boundary = update.verified.last()
+            let new_boundary = update
+                .verified
+                .last()
                 .map(|t| t.abs_end_ms)
                 .or_else(|| update.tentative.last().map(|t| t.abs_end_ms))
                 .unwrap_or(update.frontier_ms);
             pending_boundary = Some(new_boundary);
-            println!("[{:.1}s] === UTTERANCE ENDED === pending boundary: {}ms",
-                     time_s, new_boundary);
+            println!(
+                "[{:.1}s] === UTTERANCE ENDED === pending boundary: {}ms",
+                time_s, new_boundary
+            );
         }
 
         was_in_utterance = update.in_utterance;
@@ -682,9 +765,13 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
             || text_trimmed == "!";
 
         if is_sentence_end && !current_sentence.is_empty() {
-            let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+            let start_ms = current_sentence
+                .first()
+                .map(|t| t.abs_start_ms)
+                .unwrap_or(0);
             let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
-            let text: String = current_sentence.iter()
+            let text: String = current_sentence
+                .iter()
                 .map(|t| t.text.replace('▁', " "))
                 .collect::<String>()
                 .trim()
@@ -692,7 +779,11 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
 
             if !text.is_empty() {
                 println!("{}", srt_idx);
-                println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+                println!(
+                    "{} --> {}",
+                    format_srt_time(start_ms),
+                    format_srt_time(end_ms)
+                );
                 println!("{}", text);
                 println!();
                 srt_idx += 1;
@@ -702,9 +793,13 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if !current_sentence.is_empty() {
-        let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+        let start_ms = current_sentence
+            .first()
+            .map(|t| t.abs_start_ms)
+            .unwrap_or(0);
         let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
-        let text: String = current_sentence.iter()
+        let text: String = current_sentence
+            .iter()
             .map(|t| t.text.replace('▁', " "))
             .collect::<String>()
             .trim()
@@ -712,7 +807,11 @@ fn test_live_streaming_simulation() -> Result<(), Box<dyn std::error::Error>> {
 
         if !text.is_empty() {
             println!("{}", srt_idx);
-            println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+            println!(
+                "{} --> {}",
+                format_srt_time(start_ms),
+                format_srt_time(end_ms)
+            );
             println!("{}", text);
             println!();
         }
@@ -758,9 +857,11 @@ fn test_batch_vs_streaming_srt_two_wav() -> Result<(), Box<dyn std::error::Error
     // Batch already produces sentences
     for (i, sentence) in batch_result.sentences().iter().enumerate() {
         println!("{}", i + 1);
-        println!("{} --> {}",
+        println!(
+            "{} --> {}",
             format_srt_time((sentence.start * 1000.0) as u32),
-            format_srt_time((sentence.end * 1000.0) as u32));
+            format_srt_time((sentence.end * 1000.0) as u32)
+        );
         println!("{}", sentence.text);
         println!();
     }
@@ -801,9 +902,13 @@ fn test_batch_vs_streaming_srt_two_wav() -> Result<(), Box<dyn std::error::Error
             || text_trimmed == "!";
 
         if is_sentence_end && !current_sentence.is_empty() {
-            let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+            let start_ms = current_sentence
+                .first()
+                .map(|t| t.abs_start_ms)
+                .unwrap_or(0);
             let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
-            let text: String = current_sentence.iter()
+            let text: String = current_sentence
+                .iter()
                 .map(|t| t.text.replace('▁', " "))
                 .collect::<String>()
                 .trim()
@@ -811,7 +916,11 @@ fn test_batch_vs_streaming_srt_two_wav() -> Result<(), Box<dyn std::error::Error
 
             if !text.is_empty() {
                 println!("{}", srt_idx);
-                println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+                println!(
+                    "{} --> {}",
+                    format_srt_time(start_ms),
+                    format_srt_time(end_ms)
+                );
                 println!("{}", text);
                 println!();
                 srt_idx += 1;
@@ -822,9 +931,13 @@ fn test_batch_vs_streaming_srt_two_wav() -> Result<(), Box<dyn std::error::Error
 
     // Output remaining tokens
     if !current_sentence.is_empty() {
-        let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+        let start_ms = current_sentence
+            .first()
+            .map(|t| t.abs_start_ms)
+            .unwrap_or(0);
         let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
-        let text: String = current_sentence.iter()
+        let text: String = current_sentence
+            .iter()
             .map(|t| t.text.replace('▁', " "))
             .collect::<String>()
             .trim()
@@ -832,7 +945,11 @@ fn test_batch_vs_streaming_srt_two_wav() -> Result<(), Box<dyn std::error::Error
 
         if !text.is_empty() {
             println!("{}", srt_idx);
-            println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+            println!(
+                "{} --> {}",
+                format_srt_time(start_ms),
+                format_srt_time(end_ms)
+            );
             println!("{}", text);
             println!();
         }
@@ -846,7 +963,10 @@ fn test_batch_vs_streaming_srt_two_wav() -> Result<(), Box<dyn std::error::Error
     println!("============================================================");
     println!("Batch text:     {}", batch_result.text());
     println!("Streaming text: {}", final_update.verified_text);
-    println!("Match: {}", batch_result.text() == final_update.verified_text);
+    println!(
+        "Match: {}",
+        batch_result.text() == final_update.verified_text
+    );
 
     Ok(())
 }
@@ -857,7 +977,8 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
     //! Test streaming with long pauses between utterances.
     //! This file has multiple sentences with significant gaps between them.
 
-    let audio_path = std::path::PathBuf::from("/Users/nickpaterno/work/reference/nvidia/long_pauses.wav");
+    let audio_path =
+        std::path::PathBuf::from("/Users/nickpaterno/work/reference/nvidia/long_pauses.wav");
     if !audio_path.exists() {
         eprintln!("Skipping test, audio file not found: {:?}", audio_path);
         return Ok(());
@@ -880,7 +1001,11 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = model.into_verified_stream(config)?;
 
     let audio = load_audio(&audio_path, 16000)?;
-    println!("Audio: {:.1}s ({} samples)", audio.len() as f32 / 16000.0, audio.len());
+    println!(
+        "Audio: {:.1}s ({} samples)",
+        audio.len() as f32 / 16000.0,
+        audio.len()
+    );
 
     println!("\n============================================================");
     println!("=== LIVE STREAMING SIMULATION (long_pauses.wav) ===");
@@ -904,19 +1029,29 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
 
         if utterance_just_started {
             utterance_count += 1;
-            println!("[{:.1}s] === UTTERANCE {} STARTED ===", time_s, utterance_count);
+            println!(
+                "[{:.1}s] === UTTERANCE {} STARTED ===",
+                time_s, utterance_count
+            );
         }
 
         // Show VAD state (condensed for long files)
-        let vad_indicator = if update.in_utterance { "SPEAKING" } else { "SILENT" };
+        let vad_indicator = if update.in_utterance {
+            "SPEAKING"
+        } else {
+            "SILENT"
+        };
 
         // Get display text
-        let current_tentative: Vec<_> = update.tentative.iter()
+        let current_tentative: Vec<_> = update
+            .tentative
+            .iter()
             .filter(|t| t.abs_start_ms >= last_utterance_end_ms)
             .collect();
 
         let display_text = if !current_tentative.is_empty() {
-            current_tentative.iter()
+            current_tentative
+                .iter()
                 .map(|t| t.text.replace('▁', " "))
                 .collect::<String>()
                 .trim()
@@ -926,18 +1061,31 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         let (start_ms, end_ms) = if !current_tentative.is_empty() {
-            (current_tentative.first().map(|t| t.abs_start_ms).unwrap_or(0),
-             current_tentative.last().map(|t| t.abs_end_ms).unwrap_or(0))
+            (
+                current_tentative
+                    .first()
+                    .map(|t| t.abs_start_ms)
+                    .unwrap_or(0),
+                current_tentative.last().map(|t| t.abs_end_ms).unwrap_or(0),
+            )
         } else {
             (0, 0)
         };
 
         // Only print on transitions or during speech
         if utterance_just_started || utterance_just_ended || update.in_utterance {
-            println!("[{:.1}s] {} | {} --> {} | {}",
-                     time_s, vad_indicator,
-                     format_srt_time(start_ms), format_srt_time(end_ms),
-                     if display_text.len() > 70 { format!("{}...", &display_text[..70]) } else { display_text.clone() });
+            println!(
+                "[{:.1}s] {} | {} --> {} | {}",
+                time_s,
+                vad_indicator,
+                format_srt_time(start_ms),
+                format_srt_time(end_ms),
+                if display_text.len() > 70 {
+                    format!("{}...", &display_text[..70])
+                } else {
+                    display_text.clone()
+                }
+            );
         }
 
         // Update boundary when NEW utterance STARTS
@@ -952,11 +1100,16 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
 
         // Record pending boundary when utterance ends
         if utterance_just_ended {
-            let new_boundary = update.tentative.last()
+            let new_boundary = update
+                .tentative
+                .last()
                 .map(|t| t.abs_end_ms)
                 .unwrap_or(update.frontier_ms);
             pending_boundary = Some(new_boundary);
-            println!("[{:.1}s] === UTTERANCE {} ENDED ===", time_s, utterance_count);
+            println!(
+                "[{:.1}s] === UTTERANCE {} ENDED ===",
+                time_s, utterance_count
+            );
         }
 
         was_in_utterance = update.in_utterance;
@@ -985,9 +1138,13 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
             || text_trimmed == "!";
 
         if is_sentence_end && !current_sentence.is_empty() {
-            let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+            let start_ms = current_sentence
+                .first()
+                .map(|t| t.abs_start_ms)
+                .unwrap_or(0);
             let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
-            let text: String = current_sentence.iter()
+            let text: String = current_sentence
+                .iter()
                 .map(|t| t.text.replace('▁', " "))
                 .collect::<String>()
                 .trim()
@@ -995,7 +1152,11 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
 
             if !text.is_empty() {
                 println!("{}", srt_idx);
-                println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+                println!(
+                    "{} --> {}",
+                    format_srt_time(start_ms),
+                    format_srt_time(end_ms)
+                );
                 println!("{}", text);
                 println!();
                 srt_idx += 1;
@@ -1006,9 +1167,13 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
 
     // Output remaining tokens
     if !current_sentence.is_empty() {
-        let start_ms = current_sentence.first().map(|t| t.abs_start_ms).unwrap_or(0);
+        let start_ms = current_sentence
+            .first()
+            .map(|t| t.abs_start_ms)
+            .unwrap_or(0);
         let end_ms = current_sentence.last().map(|t| t.abs_end_ms).unwrap_or(0);
-        let text: String = current_sentence.iter()
+        let text: String = current_sentence
+            .iter()
             .map(|t| t.text.replace('▁', " "))
             .collect::<String>()
             .trim()
@@ -1016,7 +1181,11 @@ fn test_long_pauses_streaming() -> Result<(), Box<dyn std::error::Error>> {
 
         if !text.is_empty() {
             println!("{}", srt_idx);
-            println!("{} --> {}", format_srt_time(start_ms), format_srt_time(end_ms));
+            println!(
+                "{} --> {}",
+                format_srt_time(start_ms),
+                format_srt_time(end_ms)
+            );
             println!("{}", text);
             println!();
         }
@@ -1053,11 +1222,11 @@ struct LiveStreamingAnalysis {
     chunks_during_speech_with_content: usize,
 
     // Content stability
-    content_disappeared_count: usize,  // Text present then gone
-    content_regression_examples: Vec<(usize, String, String)>,  // (chunk, before, after)
+    content_disappeared_count: usize, // Text present then gone
+    content_regression_examples: Vec<(usize, String, String)>, // (chunk, before, after)
 
     // Coverage gaps
-    gap_chunks: Vec<usize>,  // Chunks during speech with no content
+    gap_chunks: Vec<usize>, // Chunks during speech with no content
     max_gap_duration_ms: u32,
 
     // Latency tracking
@@ -1065,7 +1234,7 @@ struct LiveStreamingAnalysis {
     first_speech_chunk: Option<usize>,
 
     // Convergence
-    tentative_changes: usize,  // How often tentative text changed
+    tentative_changes: usize, // How often tentative text changed
     total_tentative_chars_changed: usize,
 }
 
@@ -1113,13 +1282,17 @@ fn test_live_streaming_quality() -> Result<(), Box<dyn std::error::Error>> {
             rosellas::VadEvent::Silent => "SILENT",
         };
 
-        let tentative_text: String = update.tentative.iter()
+        let tentative_text: String = update
+            .tentative
+            .iter()
             .map(|t| t.text.replace('▁', " "))
             .collect::<String>()
             .trim()
             .to_string();
 
-        let verified_text: String = update.verified.iter()
+        let verified_text: String = update
+            .verified
+            .iter()
             .map(|t| t.text.replace('▁', " "))
             .collect::<String>()
             .trim()
@@ -1169,7 +1342,8 @@ fn test_live_streaming_quality() -> Result<(), Box<dyn std::error::Error>> {
             ""
         };
 
-        println!("[{:>5.1}s] {:>8} | tent={:<3} ver={:<3} | {}{}",
+        println!(
+            "[{:>5.1}s] {:>8} | tent={:<3} ver={:<3} | {}{}",
             snap.time_s,
             snap.vad_event,
             snap.tentative_count,
@@ -1186,41 +1360,77 @@ fn test_live_streaming_quality() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("Coverage:");
     println!("  Total chunks: {}", analysis.total_chunks);
-    println!("  Chunks with content: {} ({:.1}%)",
+    println!(
+        "  Chunks with content: {} ({:.1}%)",
         analysis.chunks_with_content,
-        100.0 * analysis.chunks_with_content as f32 / analysis.total_chunks as f32);
+        100.0 * analysis.chunks_with_content as f32 / analysis.total_chunks as f32
+    );
     println!("  Chunks during speech: {}", analysis.chunks_during_speech);
-    println!("  Chunks during speech with content: {} ({:.1}%)",
+    println!(
+        "  Chunks during speech with content: {} ({:.1}%)",
         analysis.chunks_during_speech_with_content,
         if analysis.chunks_during_speech > 0 {
-            100.0 * analysis.chunks_during_speech_with_content as f32 / analysis.chunks_during_speech as f32
-        } else { 0.0 });
+            100.0 * analysis.chunks_during_speech_with_content as f32
+                / analysis.chunks_during_speech as f32
+        } else {
+            0.0
+        }
+    );
 
     println!("\nStability:");
-    println!("  Content disappeared: {} times", analysis.content_disappeared_count);
+    println!(
+        "  Content disappeared: {} times",
+        analysis.content_disappeared_count
+    );
     if !analysis.content_regression_examples.is_empty() {
         println!("  Regression examples:");
         for (chunk, before, after) in &analysis.content_regression_examples {
-            println!("    Chunk {}: '{}' -> '{}'", chunk,
-                if before.len() > 30 { format!("{}...", &before[..30]) } else { before.clone() },
-                if after.len() > 30 { format!("{}...", &after[..30]) } else { after.clone() });
+            println!(
+                "    Chunk {}: '{}' -> '{}'",
+                chunk,
+                if before.len() > 30 {
+                    format!("{}...", &before[..30])
+                } else {
+                    before.clone()
+                },
+                if after.len() > 30 {
+                    format!("{}...", &after[..30])
+                } else {
+                    after.clone()
+                }
+            );
         }
     }
 
     println!("\nGaps:");
-    println!("  Gap chunks (speech but no content): {:?}", analysis.gap_chunks);
+    println!(
+        "  Gap chunks (speech but no content): {:?}",
+        analysis.gap_chunks
+    );
     println!("  Max gap duration: {}ms", analysis.max_gap_duration_ms);
 
     println!("\nLatency:");
-    if let (Some(first_speech), Some(first_content)) = (analysis.first_speech_chunk, analysis.first_content_chunk) {
+    if let (Some(first_speech), Some(first_content)) =
+        (analysis.first_speech_chunk, analysis.first_content_chunk)
+    {
         let latency_chunks = first_content as i32 - first_speech as i32;
-        println!("  First speech at chunk {}, first content at chunk {}", first_speech, first_content);
-        println!("  Content latency: {} chunks ({:.0}ms)", latency_chunks, latency_chunks as f32 * 500.0);
+        println!(
+            "  First speech at chunk {}, first content at chunk {}",
+            first_speech, first_content
+        );
+        println!(
+            "  Content latency: {} chunks ({:.0}ms)",
+            latency_chunks,
+            latency_chunks as f32 * 500.0
+        );
     }
 
     println!("\nConvergence:");
     println!("  Tentative text changes: {}", analysis.tentative_changes);
-    println!("  Total chars changed: {}", analysis.total_tentative_chars_changed);
+    println!(
+        "  Total chars changed: {}",
+        analysis.total_tentative_chars_changed
+    );
 
     // Compare live output to final batch
     println!("\n{}", "=".repeat(70));
@@ -1228,10 +1438,17 @@ fn test_live_streaming_quality() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}\n", "=".repeat(70));
 
     // Get the last non-empty live output
-    let last_live_content: String = snapshots.iter()
+    let last_live_content: String = snapshots
+        .iter()
         .rev()
         .find(|s| !s.tentative_text.is_empty() || !s.verified_text.is_empty())
-        .map(|s| if !s.tentative_text.is_empty() { &s.tentative_text } else { &s.verified_text })
+        .map(|s| {
+            if !s.tentative_text.is_empty() {
+                &s.tentative_text
+            } else {
+                &s.verified_text
+            }
+        })
         .cloned()
         .unwrap_or_default();
 
@@ -1242,9 +1459,14 @@ fn test_live_streaming_quality() -> Result<(), Box<dyn std::error::Error>> {
     // Quality score
     let coverage_score = if analysis.chunks_during_speech > 0 {
         analysis.chunks_during_speech_with_content as f32 / analysis.chunks_during_speech as f32
-    } else { 1.0 };
-    let stability_score = 1.0 - (analysis.content_disappeared_count as f32 / analysis.total_chunks.max(1) as f32).min(1.0);
-    let gap_score = 1.0 - (analysis.gap_chunks.len() as f32 / analysis.chunks_during_speech.max(1) as f32).min(1.0);
+    } else {
+        1.0
+    };
+    let stability_score = 1.0
+        - (analysis.content_disappeared_count as f32 / analysis.total_chunks.max(1) as f32)
+            .min(1.0);
+    let gap_score = 1.0
+        - (analysis.gap_chunks.len() as f32 / analysis.chunks_during_speech.max(1) as f32).min(1.0);
 
     let overall_score = (coverage_score + stability_score + gap_score) / 3.0;
 
@@ -1258,8 +1480,16 @@ fn test_live_streaming_quality() -> Result<(), Box<dyn std::error::Error>> {
     println!("  OVERALL SCORE:   {:.1}%", overall_score * 100.0);
 
     // Assert minimum quality thresholds
-    assert!(coverage_score >= 0.5, "Coverage too low: {:.1}%", coverage_score * 100.0);
-    assert!(stability_score >= 0.8, "Too many content regressions: {}", analysis.content_disappeared_count);
+    assert!(
+        coverage_score >= 0.5,
+        "Coverage too low: {:.1}%",
+        coverage_score * 100.0
+    );
+    assert!(
+        stability_score >= 0.8,
+        "Too many content regressions: {}",
+        analysis.content_disappeared_count
+    );
     assert!(gap_score >= 0.5, "Too many gaps during speech");
 
     Ok(())
@@ -1322,7 +1552,11 @@ fn analyze_live_streaming(snapshots: &[StreamingSnapshot]) -> LiveStreamingAnaly
         if prev_had_content && !has_content && snap.in_utterance {
             analysis.content_disappeared_count += 1;
             if analysis.content_regression_examples.len() < 5 {
-                analysis.content_regression_examples.push((i, prev_content.clone(), current_content.clone()));
+                analysis.content_regression_examples.push((
+                    i,
+                    prev_content.clone(),
+                    current_content.clone(),
+                ));
             }
         }
 
@@ -1334,7 +1568,9 @@ fn analyze_live_streaming(snapshots: &[StreamingSnapshot]) -> LiveStreamingAnaly
                 current_content.len()
             } else {
                 // Count chars that differ
-                let common_prefix = prev_content.chars().zip(current_content.chars())
+                let common_prefix = prev_content
+                    .chars()
+                    .zip(current_content.chars())
                     .take_while(|(a, b)| a == b)
                     .count();
                 (prev_content.len() - common_prefix) + (current_content.len() - common_prefix)

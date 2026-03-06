@@ -1,4 +1,4 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops::indexing::IndexOp, Array, Dtype};
+use mlx_rs::{Array, Dtype, builder::Builder, module::Module, nn, ops::indexing::IndexOp};
 use rosellas_core::{DecoderConfig, Result, WeightHelper, WeightMap};
 
 /// LSTM state cache with geometric growth for efficient streaming inference.
@@ -208,7 +208,11 @@ impl PredictionNetwork {
             lstm_layers.push(lstm);
         }
 
-        let blank_id = if config.blank_as_pad { 0 } else { vocab_size - 1 };
+        let blank_id = if config.blank_as_pad {
+            0
+        } else {
+            vocab_size - 1
+        };
 
         Ok(Self {
             embedding,
@@ -217,6 +221,67 @@ impl PredictionNetwork {
             hidden_size,
             blank_id,
         })
+    }
+
+    /// Batch forward pass for multiple hypotheses.
+    ///
+    /// # Arguments
+    /// * `token_ids` - [batch] array of previous tokens
+    /// * `state` - Optional (hidden, cell) states [num_layers, batch, hidden]
+    ///
+    /// # Returns
+    /// * (output [batch, 1, hidden], (next_h, next_c))
+    pub fn batch_forward(
+        &mut self,
+        token_ids: &Array,
+        state: Option<(Array, Array)>,
+    ) -> Result<(Array, (Array, Array))> {
+        // Embed tokens: [batch] -> [batch, 1, pred_hidden]
+        let x = self.embedding.forward(token_ids)?;
+        let mut x = if x.ndim() == 2 { x.expand_dims(1)? } else { x };
+
+        // Process through each LSTM layer
+        let num_layers = self.lstm_layers.len();
+        let mut next_h = Vec::with_capacity(num_layers);
+        let mut next_c = Vec::with_capacity(num_layers);
+
+        for (i, lstm) in self.lstm_layers.iter_mut().enumerate() {
+            // Get state for this layer: [batch, hidden]
+            let (h, c) = match &state {
+                Some((hs, cs)) => {
+                    let h_i = hs.index(i as i32);
+                    let c_i = cs.index(i as i32);
+                    (Some(h_i), Some(c_i))
+                }
+                None => (None, None),
+            };
+
+            let (hidden, cell) = lstm.step(&x, h.as_ref(), c.as_ref())?;
+
+            // Take last hidden state as input to next layer
+            let h_last = if hidden.ndim() == 3 {
+                hidden.index((.., -1, ..))
+            } else {
+                hidden.index((-1, ..))
+            };
+            let c_last = if cell.ndim() == 3 {
+                cell.index((.., -1, ..))
+            } else {
+                cell.index((-1, ..))
+            };
+
+            // Output of this layer is input to next
+            x = hidden.clone();
+
+            next_h.push(h_last);
+            next_c.push(c_last);
+        }
+
+        // Stack states: [num_layers, batch, hidden]
+        let final_h = mlx_rs::ops::stack_axis(&next_h, 0)?;
+        let final_c = mlx_rs::ops::stack_axis(&next_c, 0)?;
+
+        Ok((x, (final_h, final_c)))
     }
 
     /// Forward pass with optional previous state

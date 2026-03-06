@@ -8,7 +8,7 @@ pub mod vad;
 mod window;
 
 pub use decode::load_audio;
-pub use mel::{build_mel_filterbank, LogMelConfig, LogMelExtractor};
+pub use mel::{LogMelConfig, LogMelExtractor, build_mel_filterbank};
 pub use mlx_mel::{MagnitudeMode, MlxLogMelExtractor};
 pub use resample::resample;
 pub use streaming_mel::{AdaptiveNormalizer, StreamingMelExtractor};

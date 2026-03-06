@@ -92,7 +92,6 @@ rosellas/
 │   ├── rosellas-nn/      # Neural network layers (Conformer, attention)
 │   ├── rosellas-decode/  # Greedy and beam search decoders
 │   ├── rosellas-align/   # Token alignment, sentence segmentation
-│   ├── rosellas-stream/  # Streaming inference support
 │   ├── rosellas/         # Main library (facade crate)
 │   └── rosellas-cli/     # Command-line interface
 ```

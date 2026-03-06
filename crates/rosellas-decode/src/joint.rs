@@ -1,4 +1,4 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops, Array, Dtype};
+use mlx_rs::{Array, Dtype, builder::Builder, module::Module, nn, ops};
 use rosellas_core::{JointConfig, Result, WeightHelper, WeightMap};
 
 /// Joint network combining encoder and decoder outputs

@@ -2,7 +2,7 @@
 //!
 //! Run with: `cargo bench -p rosellas-decode`
 
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
 use mlx_rs::Array;
 use rosellas_decode::LstmStreamCache;
 
@@ -70,10 +70,8 @@ fn bench_streaming_simulation(c: &mut Criterion) {
                     let mut cache = LstmStreamCache::with_defaults(num_layers, hidden_size);
 
                     for _ in 0..frames {
-                        let h =
-                            Array::zeros::<f32>(&[num_layers as i32, 1, hidden_size]).unwrap();
-                        let c =
-                            Array::zeros::<f32>(&[num_layers as i32, 1, hidden_size]).unwrap();
+                        let h = Array::zeros::<f32>(&[num_layers as i32, 1, hidden_size]).unwrap();
+                        let c = Array::zeros::<f32>(&[num_layers as i32, 1, hidden_size]).unwrap();
                         cache.push_state((h, c)).unwrap();
 
                         // Simulate getting current state for next forward pass
@@ -133,14 +131,11 @@ fn bench_geometric_growth(c: &mut Criterion) {
             &target_size,
             |b, &size| {
                 b.iter(|| {
-                    let mut cache =
-                        LstmStreamCache::new(num_layers, hidden_size, initial_capacity);
+                    let mut cache = LstmStreamCache::new(num_layers, hidden_size, initial_capacity);
 
                     for _ in 0..size {
-                        let h =
-                            Array::zeros::<f32>(&[num_layers as i32, 1, hidden_size]).unwrap();
-                        let c =
-                            Array::zeros::<f32>(&[num_layers as i32, 1, hidden_size]).unwrap();
+                        let h = Array::zeros::<f32>(&[num_layers as i32, 1, hidden_size]).unwrap();
+                        let c = Array::zeros::<f32>(&[num_layers as i32, 1, hidden_size]).unwrap();
                         cache.push_state((h, c)).unwrap();
                     }
 

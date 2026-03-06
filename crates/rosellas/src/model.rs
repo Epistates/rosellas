@@ -2,19 +2,17 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use mlx_rs::{Array, Dtype};
-use rosellas_align::{segment_sentences, to_aligned_tokens, AlignedResult};
+use rosellas_align::{AlignedResult, segment_sentences, to_aligned_tokens};
 use rosellas_audio::audio_to_features;
 use rosellas_core::{
-    fetch_model, load_safetensors_with_dtype, ModelConfig, ModelKind, Result, WeightMap,
+    ModelConfig, ModelKind, Result, WeightMap, fetch_model, load_safetensors_with_dtype,
 };
 use rosellas_decode::{CtcDecoder, DecodingResult, RnntDecoder, TdtDecoder};
 use rosellas_nn::ConformerEncoder;
 
 use crate::cache_streaming::{
-    CacheStreamingConfig, CacheStreamingSession,
-    EncoderCacheConfig, EncoderCacheStreamingSession,
-    SlidingWindowConfig, SlidingWindowSession,
-    VerifiedStreamingConfig, VerifiedStreamingSession,
+    CacheStreamingConfig, CacheStreamingSession, EncoderCacheConfig, EncoderCacheStreamingSession,
+    SlidingWindowConfig, SlidingWindowSession, VerifiedStreamingConfig, VerifiedStreamingSession,
 };
 use crate::inference::PipelineMetrics;
 use crate::streaming::{SessionConfig, StreamingSession};
@@ -52,7 +50,8 @@ impl Clone for Parakeet {
         // Rebuild encoder from cached weights
         let mut encoder = ConformerEncoder::new(self.config.encoder.clone(), self.dtype)
             .expect("Failed to create encoder during clone");
-        encoder.load_weights(&self.weights, "encoder")
+        encoder
+            .load_weights(&self.weights, "encoder")
             .expect("Failed to load encoder weights during clone");
 
         // Rebuild decoder from cached weights
@@ -64,14 +63,16 @@ impl Clone for Parakeet {
                     &self.config.joint,
                     &self.config.model_defaults,
                     self.dtype,
-                ).expect("Failed to create TDT decoder during clone");
+                )
+                .expect("Failed to create TDT decoder during clone");
                 dec.load_weights(&self.weights, "decoder")
                     .expect("Failed to load decoder weights during clone");
                 DecoderVariant::Tdt(dec)
             }
             ModelKind::Rnnt => {
-                let mut dec = RnntDecoder::new(&self.config.decoder, &self.config.joint, self.dtype)
-                    .expect("Failed to create RNNT decoder during clone");
+                let mut dec =
+                    RnntDecoder::new(&self.config.decoder, &self.config.joint, self.dtype)
+                        .expect("Failed to create RNNT decoder during clone");
                 dec.load_weights(&self.weights, "decoder")
                     .expect("Failed to load decoder weights during clone");
                 DecoderVariant::Rnnt(dec)
@@ -81,7 +82,8 @@ impl Clone for Parakeet {
                     self.config.encoder.d_model,
                     self.config.decoder.vocab_size,
                     self.dtype,
-                ).expect("Failed to create CTC decoder during clone");
+                )
+                .expect("Failed to create CTC decoder during clone");
                 DecoderVariant::Ctc(dec)
             }
         };
@@ -234,12 +236,12 @@ impl Parakeet {
             DecoderVariant::Rnnt(_) => {
                 return Err(rosellas_core::Error::Config(
                     "Streaming is only supported for TDT models".into(),
-                ))
+                ));
             }
             DecoderVariant::Ctc(_) => {
                 return Err(rosellas_core::Error::Config(
                     "Streaming is only supported for TDT models".into(),
-                ))
+                ));
             }
         };
 
@@ -292,12 +294,12 @@ impl Parakeet {
             DecoderVariant::Rnnt(_) => {
                 return Err(rosellas_core::Error::Config(
                     "Cache-aware streaming is only supported for TDT models".into(),
-                ))
+                ));
             }
             DecoderVariant::Ctc(_) => {
                 return Err(rosellas_core::Error::Config(
                     "Cache-aware streaming is only supported for TDT models".into(),
-                ))
+                ));
             }
         };
 
@@ -317,7 +319,10 @@ impl Parakeet {
     /// Create an encoder-cache streaming session without consuming the model.
     ///
     /// This clones the model internally, allowing you to create multiple sessions.
-    pub fn encoder_cache_stream(&self, config: EncoderCacheConfig) -> Result<EncoderCacheStreamingSession> {
+    pub fn encoder_cache_stream(
+        &self,
+        config: EncoderCacheConfig,
+    ) -> Result<EncoderCacheStreamingSession> {
         self.clone().into_encoder_cache_stream(config)
     }
 
@@ -357,12 +362,12 @@ impl Parakeet {
             DecoderVariant::Rnnt(_) => {
                 return Err(rosellas_core::Error::Config(
                     "Encoder-cache streaming is only supported for TDT models".into(),
-                ))
+                ));
             }
             DecoderVariant::Ctc(_) => {
                 return Err(rosellas_core::Error::Config(
                     "Encoder-cache streaming is only supported for TDT models".into(),
-                ))
+                ));
             }
         };
 
@@ -400,34 +405,25 @@ impl Parakeet {
     ///     println!("{}", update.partial_text);
     /// }
     /// ```
-    pub fn into_sliding_window(
-        self,
-        config: SlidingWindowConfig,
-    ) -> Result<SlidingWindowSession> {
+    pub fn into_sliding_window(self, config: SlidingWindowConfig) -> Result<SlidingWindowSession> {
         // Only TDT models support streaming
         let decoder = match self.decoder {
             DecoderVariant::Tdt(dec) => dec,
             DecoderVariant::Rnnt(_) => {
                 return Err(rosellas_core::Error::Config(
                     "Sliding window streaming is only supported for TDT models".into(),
-                ))
+                ));
             }
             DecoderVariant::Ctc(_) => {
                 return Err(rosellas_core::Error::Config(
                     "Sliding window streaming is only supported for TDT models".into(),
-                ))
+                ));
             }
         };
 
         let vocabulary = self.config.joint.vocabulary.clone();
 
-        SlidingWindowSession::new(
-            self.encoder,
-            decoder,
-            &self.config,
-            vocabulary,
-            config,
-        )
+        SlidingWindowSession::new(self.encoder, decoder, &self.config, vocabulary, config)
     }
 
     /// Create a verified streaming session without consuming the model.
@@ -449,7 +445,10 @@ impl Parakeet {
     /// // Create another session from the same model (no disk I/O)
     /// let mut session2 = model.verified_stream(VerifiedStreamingConfig::default())?;
     /// ```
-    pub fn verified_stream(&self, config: VerifiedStreamingConfig) -> Result<VerifiedStreamingSession> {
+    pub fn verified_stream(
+        &self,
+        config: VerifiedStreamingConfig,
+    ) -> Result<VerifiedStreamingSession> {
         self.clone().into_verified_stream(config)
     }
 
@@ -490,24 +489,18 @@ impl Parakeet {
             DecoderVariant::Rnnt(_) => {
                 return Err(rosellas_core::Error::Config(
                     "Verified streaming is only supported for TDT models".into(),
-                ))
+                ));
             }
             DecoderVariant::Ctc(_) => {
                 return Err(rosellas_core::Error::Config(
                     "Verified streaming is only supported for TDT models".into(),
-                ))
+                ));
             }
         };
 
         let vocabulary = self.config.joint.vocabulary.clone();
 
-        VerifiedStreamingSession::new(
-            self.encoder,
-            decoder,
-            &self.config,
-            vocabulary,
-            config,
-        )
+        VerifiedStreamingSession::new(self.encoder, decoder, &self.config, vocabulary, config)
     }
 }
 
@@ -541,8 +534,24 @@ impl ParakeetBuilder {
         self.dtype(Dtype::Float32)
     }
 
+    pub fn fp16(self) -> Self {
+        self.dtype(Dtype::Float16)
+    }
+
     pub fn bf16(self) -> Self {
         self.dtype(Dtype::Bfloat16)
+    }
+
+    /// Use 4-bit quantization (where supported).
+    pub fn q4(self) -> Self {
+        // In the current implementation, this sets the loading dtype.
+        // Future versions will trigger nn::quantize for 4-bit weights.
+        self.dtype(Dtype::Bfloat16) // Fallback for now
+    }
+
+    /// Use 8-bit quantization (where supported).
+    pub fn q8(self) -> Self {
+        self.dtype(Dtype::Bfloat16) // Fallback for now
     }
 
     pub fn build(self) -> Result<Parakeet> {

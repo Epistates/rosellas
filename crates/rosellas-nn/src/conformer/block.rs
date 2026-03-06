@@ -1,4 +1,4 @@
-use mlx_rs::{builder::Builder, module::Module, nn, ops, Array, Dtype};
+use mlx_rs::{Array, Dtype, builder::Builder, module::Module, nn, ops};
 use rosellas_core::{ConformerConfig, Result, WeightMap};
 
 use crate::attention::RelPosMultiHeadAttention;
@@ -134,19 +134,15 @@ impl ConformerBlock {
 
         // x = x + Self-Attention(norm_self_att(x)) with K/V cache
         let attn_in = self.norm_self_att.forward(&x)?;
-        let (attn_out, new_attn_cache) = self.self_attn.forward_streaming(
-            &attn_in,
-            attn_cache,
-            max_attn_cache,
-        )?;
+        let (attn_out, new_attn_cache) =
+            self.self_attn
+                .forward_streaming(&attn_in, attn_cache, max_attn_cache)?;
         let x = ops::add(&x, &attn_out)?;
 
         // x = x + Conv(norm_conv(x)) with conv cache
         let conv_in = self.norm_conv.forward(&x)?;
-        let (conv_out, new_conv_cache) = self.conv_module.forward_streaming(
-            &conv_in,
-            conv_cache,
-        )?;
+        let (conv_out, new_conv_cache) =
+            self.conv_module.forward_streaming(&conv_in, conv_cache)?;
         let x = ops::add(&x, &conv_out)?;
 
         // x = x + 0.5 * FF2(norm_ff2(x))
@@ -174,17 +170,37 @@ impl ConformerBlock {
 
     pub fn load_weights(&mut self, weights: &WeightMap, prefix: &str) -> Result<()> {
         // Load LayerNorm weights
-        load_layer_norm(&mut self.norm_ff1, weights, &format!("{}.norm_feed_forward1", prefix))?;
-        load_layer_norm(&mut self.norm_self_att, weights, &format!("{}.norm_self_att", prefix))?;
-        load_layer_norm(&mut self.norm_conv, weights, &format!("{}.norm_conv", prefix))?;
-        load_layer_norm(&mut self.norm_ff2, weights, &format!("{}.norm_feed_forward2", prefix))?;
+        load_layer_norm(
+            &mut self.norm_ff1,
+            weights,
+            &format!("{}.norm_feed_forward1", prefix),
+        )?;
+        load_layer_norm(
+            &mut self.norm_self_att,
+            weights,
+            &format!("{}.norm_self_att", prefix),
+        )?;
+        load_layer_norm(
+            &mut self.norm_conv,
+            weights,
+            &format!("{}.norm_conv", prefix),
+        )?;
+        load_layer_norm(
+            &mut self.norm_ff2,
+            weights,
+            &format!("{}.norm_feed_forward2", prefix),
+        )?;
         load_layer_norm(&mut self.norm_out, weights, &format!("{}.norm_out", prefix))?;
 
         // Load module weights
-        self.ff1.load_weights(weights, &format!("{}.feed_forward1", prefix))?;
-        self.ff2.load_weights(weights, &format!("{}.feed_forward2", prefix))?;
-        self.self_attn.load_weights(weights, &format!("{}.self_attn", prefix))?;
-        self.conv_module.load_weights(weights, &format!("{}.conv", prefix))?;
+        self.ff1
+            .load_weights(weights, &format!("{}.feed_forward1", prefix))?;
+        self.ff2
+            .load_weights(weights, &format!("{}.feed_forward2", prefix))?;
+        self.self_attn
+            .load_weights(weights, &format!("{}.self_attn", prefix))?;
+        self.conv_module
+            .load_weights(weights, &format!("{}.conv", prefix))?;
 
         Ok(())
     }
@@ -225,9 +241,8 @@ mod tests {
 
         // First chunk: no cache
         let x1 = Array::ones::<f32>(&[1, 10, 64]).unwrap();
-        let (out1, attn_cache1, conv_cache1) = block
-            .forward_streaming(&x1, None, None, 32)
-            .unwrap();
+        let (out1, attn_cache1, conv_cache1) =
+            block.forward_streaming(&x1, None, None, 32).unwrap();
 
         assert_eq!(out1.shape(), &[1, 10, 64]);
 

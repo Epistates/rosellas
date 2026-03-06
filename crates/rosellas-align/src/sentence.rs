@@ -15,7 +15,10 @@ pub struct SentenceConfig {
 const SENTENCE_ENDINGS: &[char] = &['.', '!', '?', '。', '？', '！'];
 
 /// Segment tokens into sentences
-pub fn segment_sentences(tokens: Vec<AlignedToken>, config: &SentenceConfig) -> Vec<AlignedSentence> {
+pub fn segment_sentences(
+    tokens: Vec<AlignedToken>,
+    config: &SentenceConfig,
+) -> Vec<AlignedSentence> {
     if tokens.is_empty() {
         return vec![];
     }

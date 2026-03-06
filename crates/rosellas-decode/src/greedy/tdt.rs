@@ -1,9 +1,9 @@
-use mlx_rs::{ops, ops::indexing::IndexOp, Array, Dtype};
+use mlx_rs::{Array, Dtype, ops, ops::indexing::IndexOp};
 use rosellas_core::{DecoderConfig, JointConfig, ModelDefaults, Result, WeightMap};
 
 use crate::{
-    compute_confidence, DecodedToken, DecodingResult, JointNetwork, LstmStreamCache,
-    PredictionNetwork,
+    DecodedToken, DecodingResult, JointNetwork, LstmStreamCache, PredictionNetwork,
+    compute_confidence,
 };
 
 /// TDT (Token-and-Duration Transducer) decoder with greedy decoding
@@ -64,7 +64,7 @@ impl TdtDecoder {
 
             // Prediction network forward
             let (pred_out, new_state) = self.prediction.forward(last_token, state.clone())?;
-            
+
             // Joint network - returns [batch, vocab_size + num_durations]
             let logits = self.joint.forward(&enc_frame, &pred_out)?;
 
@@ -81,11 +81,17 @@ impl TdtDecoder {
                 1 // Default: advance by 1
             };
 
-            let duration = self.durations.get(duration_idx as usize).copied().unwrap_or(1);
+            let duration = self
+                .durations
+                .get(duration_idx as usize)
+                .copied()
+                .unwrap_or(1);
 
             if pred_token != self.blank_id {
                 let confidence = compute_confidence(&token_logits)?;
-                tokens.push(DecodedToken::with_duration(pred_token, frame, confidence, duration));
+                tokens.push(DecodedToken::with_duration(
+                    pred_token, frame, confidence, duration,
+                ));
                 last_token = Some(pred_token);
                 state = Some(new_state);
             }
@@ -152,7 +158,11 @@ impl TdtDecoder {
                 1
             };
 
-            let duration = self.durations.get(duration_idx as usize).copied().unwrap_or(1);
+            let duration = self
+                .durations
+                .get(duration_idx as usize)
+                .copied()
+                .unwrap_or(1);
 
             if pred_token != self.blank_id {
                 let confidence = compute_confidence(&token_logits)?;
@@ -219,7 +229,8 @@ impl TdtDecoder {
             let enc_frame = encoder_output.index((.., frame..frame + 1, ..));
 
             // Prediction network forward with current state (clone to preserve for next iteration)
-            let (pred_out, new_state) = self.prediction.forward(last_token, current_state.clone())?;
+            let (pred_out, new_state) =
+                self.prediction.forward(last_token, current_state.clone())?;
 
             let logits = self.joint.forward(&enc_frame, &pred_out)?;
 
@@ -234,7 +245,11 @@ impl TdtDecoder {
                 1
             };
 
-            let duration = self.durations.get(duration_idx as usize).copied().unwrap_or(1);
+            let duration = self
+                .durations
+                .get(duration_idx as usize)
+                .copied()
+                .unwrap_or(1);
 
             if pred_token != self.blank_id {
                 let confidence = compute_confidence(&token_logits)?;
@@ -282,7 +297,8 @@ impl TdtDecoder {
 
     pub fn load_weights(&mut self, weights: &WeightMap, prefix: &str) -> Result<()> {
         // Prediction network weights are under decoder.prediction.*
-        self.prediction.load_weights(weights, &format!("{}.prediction", prefix))?;
+        self.prediction
+            .load_weights(weights, &format!("{}.prediction", prefix))?;
         // Joint network weights are at root level: joint.*
         self.joint.load_weights(weights, "joint")?;
         Ok(())

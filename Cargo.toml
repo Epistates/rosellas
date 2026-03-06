@@ -6,7 +6,6 @@ members = [
     "crates/rosellas-nn",
     "crates/rosellas-decode",
     "crates/rosellas-align",
-    "crates/rosellas-stream",
     "crates/rosellas",
     "crates/rosellas-cli",
 ]
@@ -25,7 +24,6 @@ rosellas-audio = { path = "crates/rosellas-audio" }
 rosellas-nn = { path = "crates/rosellas-nn" }
 rosellas-decode = { path = "crates/rosellas-decode" }
 rosellas-align = { path = "crates/rosellas-align" }
-rosellas-stream = { path = "crates/rosellas-stream" }
 rosellas = { path = "crates/rosellas" }
 
 # MLX bindings

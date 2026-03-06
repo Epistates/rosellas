@@ -73,7 +73,7 @@ fn test_subsampling_drift() -> Result<(), Box<dyn std::error::Error>> {
     let diff_abs = diff.abs()?;
     let max_diff = diff_abs.max(None)?.item::<f32>();
     let mean_diff = diff_abs.mean(None)?.item::<f32>();
-    
+
     // Relative error
     let expected_abs = expected_output.abs()?;
     let mean_val = expected_abs.mean(None)?.item::<f32>();
@@ -86,12 +86,12 @@ fn test_subsampling_drift() -> Result<(), Box<dyn std::error::Error>> {
     // If drift is > 1% (0.01), fail
     // But user says ~1% is the issue, so let's set a tighter threshold to confirm we see it
     // If it's truly broken, it might be much higher. If it's just float accumulation, it might be 1e-5.
-    // The user says "numerical drift (~1%)". 
-    
+    // The user says "numerical drift (~1%)".
+
     // Let's print first 10 values of each to see
     let out_slice: &[f32] = output.as_slice();
     let expected_slice: &[f32] = expected_output.as_slice();
-    
+
     println!("First 10 output: {:?}", &out_slice[..10]);
     println!("First 10 expected: {:?}", &expected_slice[..10]);
 
